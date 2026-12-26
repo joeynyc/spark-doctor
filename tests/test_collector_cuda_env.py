@@ -128,3 +128,12 @@ def test_probe_ignores_modules_shadowed_by_caller_cwd(
     data, _ = cuda_env.collect_cuda_env(python_executable=sys.executable)
     assert not marker.exists()
     assert data["python"]["python_version"]
+
+
+def test_relative_pythonpath_still_reaches_the_probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "libs").mkdir()
+    (tmp_path / "libs" / "torch.py").write_text("__version__ = 'relative'\nversion = cuda = None\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", "libs")
+    data, _ = cuda_env.collect_cuda_env(sys.executable)
+    assert data["python"]["torch_version"] == "relative"

@@ -10,8 +10,6 @@ import yaml
 
 from .schema import Recipe
 
-SUPPORTED_BACKENDS = {"vllm", "ollama", "llama.cpp", "sglang", "open-webui", "comfyui"}
-
 
 @dataclass
 class RecipeIssue:
@@ -34,8 +32,7 @@ def _load_registry() -> dict[str, list[str]]:
 
 
 def load_recipe(path: str | Path) -> Recipe:
-    text = Path(path).read_text()
-    data = yaml.safe_load(text)
+    data = yaml.safe_load(Path(path).read_bytes())
     if not isinstance(data, dict):
         raise ValueError(f"Recipe file {path} does not contain a mapping at top level")
     return Recipe.model_validate(data)
@@ -43,13 +40,14 @@ def load_recipe(path: str | Path) -> Recipe:
 
 def _matches_known_image(image: str, known: str) -> bool:
     """Match a known repository only at a boundary, so `vllm-evil` does not pass as `vllm`."""
+    image = image.removeprefix("docker.io/")
     return image == known or image.startswith((f"{known}:", f"{known}@"))
 
 
 def _looks_moe(model_name: str) -> bool:
     """Best-effort MoE detection from a model name."""
     m = model_name.lower()
-    if any(tok in m for tok in ("moe", "mixtral")):
+    if any(tok in m for tok in ("moe", "mixtral", "gpt-oss")):
         return True
     # active-param naming (a3b, a9b, a22b, ...) or expert grid (8x7b, 8x22b).
     if re.search(r"(?:^|[-_/])a\d+b(?:$|[-_/])|\d+x\d+b", m):
@@ -67,13 +65,13 @@ def validate_recipe(
     issues: list[RecipeIssue] = []
     registry = _load_registry()
 
-    if recipe.backend.lower() not in SUPPORTED_BACKENDS:
+    if recipe.backend.lower() not in registry:
         issues.append(
             RecipeIssue(
                 id="recipe.backend_unsupported",
                 severity="warning",
                 title="Unknown backend",
-                detail=f"Backend '{recipe.backend}' is not in the supported list: {sorted(SUPPORTED_BACKENDS)}.",
+                detail=f"Backend '{recipe.backend}' is not in the supported list: {sorted(registry)}.",
                 suggested_fix="Set backend to a supported value, or add it to the registry.",
             )
         )
@@ -81,7 +79,7 @@ def validate_recipe(
     tp = recipe.runtime.tensor_parallel_size
     nodes = recipe.hardware.nodes
     declared_gpu_count = nodes * recipe.hardware.gpus_per_node
-    # A local scan cannot establish remote-node capacity; multi-node capacity is declared.
+    # The given GPU count is for one node; multi-node capacity is declared.
     gpu_capacity = min(declared_gpu_count, detected_gpu_count) if nodes == 1 else declared_gpu_count
     if tp is not None and tp > gpu_capacity:
         issues.append(
@@ -92,8 +90,8 @@ def validate_recipe(
                 detail=(
                     f"Recipe tensor_parallel_size: {tp}. Declared capacity: {declared_gpu_count} GPUs "
                     f"({nodes} nodes × {recipe.hardware.gpus_per_node} GPUs per node). "
-                    f"Detected local GPUs: {detected_gpu_count}. "
-                    "Remote GPU counts are not verified by this local scan."
+                    f"GPU count given with --gpus (default 1): {detected_gpu_count}. "
+                    "This check does not inspect local or remote hardware."
                 ),
                 suggested_fix=(
                     f"Use tensor_parallel_size no greater than {gpu_capacity}, or correct "
@@ -131,7 +129,8 @@ def validate_recipe(
         command_args = shlex.split(command)
     except ValueError:
         command_args = command.split()
-    if recipe.backend.lower() == "vllm" and "--enforce-eager" in command_args:
+    # vLLM accepts underscores in flags too.
+    if recipe.backend.lower() == "vllm" and "--enforce-eager" in (a.replace("_", "-") for a in command_args):
         issues.append(
             RecipeIssue(
                 id="recipe.vllm_enforce_eager",
@@ -179,7 +178,7 @@ def validate_recipe(
                 id="recipe.insufficient_memory_available",
                 severity="critical",
                 title="Insufficient available memory for recipe",
-                detail=f"Recipe needs {expected_min} GB available; detected {mem_available_gb:.1f} GB.",
+                detail=f"Recipe needs {expected_min} GB available; --mem-available-gb gave {mem_available_gb:.1f} GB.",
                 suggested_fix="Free memory, stop idle backends, or use a smaller model/context.",
             )
         )
@@ -215,7 +214,7 @@ def validate_recipe(
                     id="recipe.arch_incompatible",
                     severity="critical",
                     title="Image tag suggests x86_64 on Arm64 host",
-                    detail=f"Detected arch '{detected_arch}' but image '{image}' looks x86-specific.",
+                    detail=f"--arch is '{detected_arch}' but image '{image}' looks x86-specific.",
                     suggested_fix="Use an arm64/aarch64-compatible image variant.",
                 )
             )

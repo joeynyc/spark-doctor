@@ -15,16 +15,13 @@ def _evaluate(report: ScanReport) -> list[Finding]:
         problems.append("Docker is not installed or not on PATH.")
     if d.get("docker_installed") and not d.get("daemon_reachable"):
         problems.append("Docker daemon is not reachable (socket or permissions).")
-    if d.get("docker_installed") and d.get("daemon_reachable") is False and d.get("socket_accessible") is False:
-        problems.append("Current user cannot access the Docker socket.")
-    if not (d.get("nvidia_container_runtime_installed") or d.get("nvidia_ctk_installed")):
+    # Either one gives containers the GPU. A registered runtime alone does not prove that:
+    # Docker keeps listing it after its binary is gone.
+    injection_path = d.get("nvidia_hook_installed") or d.get("cdi_specs_present")
+    if not injection_path and not (d.get("nvidia_container_runtime_installed") or d.get("nvidia_ctk_installed")):
         problems.append("nvidia-container-runtime / nvidia-ctk not found.")
-    if (
-        d.get("daemon_reachable")
-        and not d.get("nvidia_runtime_available")
-        and not d.get("nvidia_hook_installed")
-        and not d.get("cdi_specs_present")
-    ):
+    # None means `docker info` failed, so the runtimes were never read.
+    if d.get("daemon_reachable") and not injection_path and d.get("nvidia_runtime_available") is False:
         problems.append("NVIDIA runtime is not registered with Docker.")
         if d.get("nvidia_ctk_installed"):
             fix_commands.extend(

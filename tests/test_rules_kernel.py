@@ -51,3 +51,17 @@ def test_xid_severity_follows_the_recovery_nvidia_asks_for(message: str, severit
     finding = rule_gpu_xid_error.fn(_logs(f"kernel: NVRM: Xid (PCI:000f:01:00): {message}"))[0]
     assert finding.severity == severity
     assert any("reboot" in a.lower() for a in finding.recommended_actions) is (severity == "critical")
+
+
+def test_contained_memory_errors_warn_without_telling_the_user_to_reboot_now() -> None:
+    for code in (92, 94):
+        finding = rule_gpu_xid_error.fn(_logs(f"kernel: NVRM: Xid (PCI:000f:01:00): {code}, pid=1, x"))[0]
+        assert finding.severity == "warning"
+        assert "application error" not in finding.explanation
+        assert "Save your work and reboot the Spark." not in finding.recommended_actions
+        assert "NVIDIA support" in finding.escalation_actions[0]
+
+
+def test_killed_process_name_may_contain_parentheses() -> None:
+    finding = rule_memory_oom_killer.fn(_logs("kernel: Out of memory: Killed process 12 ((sd-pam)) total-vm:1kB"))[0]
+    assert finding.evidence == ["Kernel OOM killer killed (sd-pam) (pid 12)"]

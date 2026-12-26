@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..models import ScanReport
-from .console import overall_status
+from .console import overall_status, printable
 from .markdown import render_markdown
 
 
@@ -27,4 +27,4 @@ def render_github(report: ScanReport) -> str:
 
     body = render_markdown(report).replace("# Spark Doctor Report\n", "", 1)
 
-    return "\n".join(header) + "\n" + "\n".join(steps) + "\n" + "\n".join(expected) + "\n\n" + body
+    return printable("\n".join(header)) + "\n" + "\n".join(steps) + "\n" + "\n".join(expected) + "\n\n" + body

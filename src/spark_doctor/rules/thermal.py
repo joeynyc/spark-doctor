@@ -37,7 +37,7 @@ def _evaluate(report: ScanReport) -> list[Finding]:
         evidence.append(f"Peak GPU temperature {max_temp:.1f} C")
     evidence.extend(log_hits[:5])
     if len(log_hits) > 5:
-        evidence.append(f"{len(log_hits) - 5} more thermal kernel message(s) since boot")
+        evidence.append(f"At least {len(log_hits) - 5} more thermal kernel message(s) since boot")
 
     return [
         Finding(

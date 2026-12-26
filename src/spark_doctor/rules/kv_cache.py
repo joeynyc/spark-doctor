@@ -13,37 +13,28 @@ def _evaluate(report: ScanReport) -> list[Finding]:
     return [
         Finding(
             rule_id="backend.kv_cache_oom",
-            title="vLLM could not allocate a KV cache (CUDA-graph memory likely)",
+            title="vLLM had no memory left for a KV cache",
             severity="critical",
             confidence="high",
             evidence=hits[:5],
             explanation=(
-                "vLLM reported 'No available memory for the cache blocks'. After loading weights "
-                "and reserving activation and CUDA-graph memory, nothing was left for the KV "
-                "cache, so the engine cannot serve any request. On DGX Spark this is usually the "
-                "CUDA graphs, not host-memory pressure: vLLM captures CUDA graphs once at startup "
-                "and holds them for the model's lifetime, reserving that space against the KV "
-                "budget. Because it is activation/graph memory (not weights), a smaller "
-                "quantization (NVFP4/FP8) does NOT free it — and some models capture surprisingly "
-                "large graphs (e.g. a multi-resolution vision model can reserve 10+ GB for a ~3B "
-                "model). Note this is the opposite situation from host memory pressure: lowering "
-                "gpu_memory_utilization can make it worse, not better."
+                "vLLM reported 'No available memory for the cache blocks'. The model weights, "
+                "activation memory and, from vLLM 0.20 on, CUDA graphs used the whole memory "
+                "budget that vLLM was given, so the engine cannot serve any request. This log line "
+                "does not say which of them was too large. Some models capture surprisingly large "
+                "graphs (e.g. a multi-resolution vision model can reserve 10+ GB for a ~3B model). "
+                "Unlike host memory pressure, lowering gpu_memory_utilization makes this worse."
             ),
             recommended_actions=[
-                "Add --enforce-eager: disables CUDA-graph capture and frees that reserved memory "
-                "so the KV cache fits (typical cost ~10% slower decode). Most reliable fix when "
-                "packing several models onto one Spark, and it also removes graph-capture "
-                "contention during concurrent model loads.",
+                "Read the vLLM startup log lines about model weights, 'Available KV cache memory' and "
+                "'Estimated CUDA graph memory' to see what used the budget.",
+                "If the graphs are large, add --enforce-eager, which turns off CUDA-graph capture "
+                "(typical cost ~10% slower decode), or lower --max-num-seqs to capture smaller graphs.",
+                "If the weights are large, use a smaller or more quantized model.",
                 "Or raise --gpu-memory-utilization to give this model a larger slice of the 128 GB "
-                "unified pool — only if other resident models leave room.",
-                "Or reduce --max-model-len / --max-num-seqs so less KV cache is required.",
-                "Read the vLLM startup log lines 'Available KV cache memory' and 'Estimated CUDA "
-                "graph memory' to see which is squeezing KV toward zero.",
+                "unified pool, if other resident models leave room.",
             ],
-            source_note=(
-                "vLLM 'No available memory for the cache blocks' on GB10; CUDA-graph memory is "
-                "reserved against the KV budget and is not reduced by quantization."
-            ),
+            source_note="vLLM 'No available memory for the cache blocks' reported on GB10.",
         )
     ]
 

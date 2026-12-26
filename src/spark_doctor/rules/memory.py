@@ -72,7 +72,7 @@ def _evaluate(report: ScanReport) -> list[Finding]:
             confidence="medium",
             evidence=evidence,
             explanation=(
-                "Available memory is low or the kernel reports memory pressure. "
+                "Available memory is low, swap use is high, or the kernel reports memory pressure. "
                 "On DGX Spark, unified memory is shared between CPU and GPU, so pressure here "
                 "can stall inference workloads."
             ),

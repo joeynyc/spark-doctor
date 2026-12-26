@@ -79,7 +79,7 @@ class ScanReport(BaseModel):
     schema_version: str = "0.1"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     spark_doctor_version: str = __version__
-    anonymized: bool = True
+    anonymized: bool = False
     os: dict[str, Any] = Field(default_factory=dict)
     firmware: dict[str, Any] = Field(default_factory=dict)
     gpu: dict[str, Any] = Field(default_factory=dict)

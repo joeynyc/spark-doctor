@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from spark_doctor.collectors import logs
-from spark_doctor.log_evidence import CARRIED_OVER_NOTE
+from spark_doctor.log_evidence import CARRIED_OVER_NOTE, kernel_evidence
 from spark_doctor.models import Finding, ScanReport
 from spark_doctor.rules import run_rules
 from spark_doctor.shell import ShellResult
@@ -150,3 +150,37 @@ def test_temperature_only_thermal_finding_is_recomputed_not_carried() -> None:
 def test_scan_with_evidence_does_not_carry_stale_findings() -> None:
     stored = Finding(rule_id="gpu.xid_error", title="Xid", severity="critical")
     assert "gpu.xid_error" not in _rule_ids(ScanReport(log_evidence=[], findings=[stored]))
+
+
+@pytest.mark.parametrize(("harmless", "fatal", "rule_id", "quoted"), [
+    ("NVRM: Xid (PCI:000f:01:00): 13, pid={}", "NVRM: Xid (PCI:000f:01:00): 79, GPU has fallen off the bus.", "gpu.xid_error", "Xid 79"),
+    ("Memory cgroup out of memory: Killed process {} (python3) x", "Out of memory: Killed process 9999 (vllm) x", "memory.oom_killer", "(pid 9999)"),
+])
+def test_flood_of_harmless_events_cannot_hide_a_fatal_one(harmless: str, fatal: str, rule_id: str, quoted: str) -> None:
+    text = "\n".join([*(f"[{i}.0] {harmless.format(i)}" for i in range(150)), f"[200.0] {fatal}"])
+    finding = next(f for f in run_rules(ScanReport(log_evidence=kernel_evidence([text]))) if f.rule_id == rule_id)
+    assert finding.severity == "critical"
+    assert quoted in finding.evidence[0]
+    assert finding.evidence[-1].startswith("At least ")
+
+
+@pytest.mark.parametrize("month", ["Dec", "mars", "März", "3月"])
+def test_same_thermal_event_is_counted_once_in_any_locale(month: str) -> None:
+    message = GENUINE["thermal.shutdown_risk"]
+    assert len(kernel_evidence([f"[Thu Dec 25 10:00:00 2026] {message}", f"{month} 25 10:00:00 spark kernel: {message}"])) == 1
+
+
+def test_partly_read_kernel_log_is_not_called_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    line = "Dec 25 10:00:00 spark kernel: " + GENUINE["gpu.xid_error"]
+    outputs = {
+        "dmesg": ShellResult(False, error="nonzero_exit", stderr="not permitted"),
+        "-k": ShellResult(False, line, error="timeout"),
+        "-b": ShellResult(True, "x"),
+    }
+    monkeypatch.setattr(logs, "run", lambda args, **kw: outputs[args[0] if args[0] == "dmesg" else args[1]])
+    data, status = logs.collect_logs()
+    assert data["evidence"]
+    assert "only partly read" in status.errors[0]
+    outputs["dmesg"] = ShellResult(True, "[1.0] boot")
+    _, status = logs.collect_logs()
+    assert status.errors == ["journalctl -k: timeout; kernel events older than the dmesg buffer may be missed"]

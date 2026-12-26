@@ -9,6 +9,7 @@ import pytest
 from spark_doctor.models import ProcessInfo, ScanReport
 from spark_doctor.privacy import redact_text, redact_obj
 from spark_doctor.privacy import redact_report
+from spark_doctor.rules import run_rules
 
 
 IDS = {"user": "zerocool", "host": "sparkbox", "home": "/home/zerocool"}
@@ -453,3 +454,72 @@ def test_report_keys_redacted_without_renaming_fields_matching_identifiers(monke
     assert result.docker == {"version": "28.0"}
     assert result.collector_statuses[0].name == "gpu"
     assert result.logs == {"<redacted:hf_token>": "boot ok", "journal <redacted:user>": "user <redacted:user>"}
+
+
+@pytest.mark.parametrize(("args", "expected"), [
+    (["--hf-overrides", '{"hf_token":"x"}', "--model", "m", "--t", "a b"],
+     "--hf-overrides '{\"hf_token\":<redacted:secret>' --model m --t 'a b'"),
+    (["--header", "X-API-Key: abc", "--url", "http://h/v1", "-d", "{}"],
+     "--header 'X-API-Key: <redacted:secret>' --url http://h/v1 -d '{}'"),
+    (["--header", "X-API-Key: it's", "--t", "a b"], "--header 'X-API-Key: <redacted:secret>' --t 'a b'"),
+    (["--api-key=", "--model", "qwen"], "--api-key= --model qwen"),
+    (["-e", "HF_TOKEN=", "-e", "MODEL=qwen"], "-e HF_TOKEN= -e MODEL=qwen"),
+])
+def test_secret_redaction_keeps_the_arguments_that_follow(args: list[str], expected: str) -> None:
+    assert redact_text(shlex.join(args), identifiers=IDS) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("ls /home/joeann/x /home/joe/x /home/joe.", "ls <redacted:home>/x <redacted:home>/x <redacted:home>."),
+    ("cd /mnt/home/joe/y", "cd /mnt<redacted:home>/y"),
+])
+def test_home_path_does_not_match_inside_a_longer_name(text: str, expected: str) -> None:
+    assert redact_text(text, identifiers={"home": "/home/joe/"}) == expected
+
+
+def test_root_home_leaves_rootfs_alone() -> None:
+    ids = {"home": "/root"}
+    assert redact_text("/rootfs /var/lib/docker/rootfs/x /root/x", identifiers=ids) == (
+        "/rootfs /var/lib/docker/rootfs/x <redacted:home>/x"
+    )
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Started user@1000.service", "Started user@1000.service"),
+    ("git+ssh://git@github.com/vllm-project/vllm.git", "git+ssh://git@github.com/vllm-project/vllm.git"),
+    ("git@git.example.com", "<redacted:email>"),
+    ("joe@example.service", "<redacted:email>"),
+])
+def test_only_address_like_text_is_redacted_as_email(text: str, expected: str) -> None:
+    assert redact_text(text, identifiers=IDS) == expected
+
+
+def test_four_part_package_versions_are_not_addresses() -> None:
+    obj = {"packages": {"vllm": "0.10.1.1"}, "driver_version": "1.2.3.4", "address": "8.8.8.8"}
+    assert redact_obj(obj, identifiers=IDS) == {**obj, "address": "<redacted:ip>"}
+
+
+@pytest.mark.parametrize("name", ["high", "warning", "kernel", "gpu", "docker", "nvidia", "arch", "vllm"])
+def test_user_named_like_an_ordinary_word_does_not_break_the_report(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setattr("spark_doctor.privacy.redact._current_identifiers", lambda: {"user": name, "host": name})
+    report = ScanReport(
+        os={"arch": "aarch64"},
+        docker={
+            "docker_installed": True, "daemon_reachable": True, "nvidia_ctk_installed": True,
+            "nvidia_runtime_available": False, "runtimes": ["nvidia"],
+        },
+        processes=[ProcessInfo(pid=1, command="vllm", detected_backend="vllm")],
+        log_evidence=[
+            {"source": "kernel", "signal": "xid", "line": "NVRM: Xid (PCI:000f:01:00): 79, x"},
+            {"source": "journal", "signal": "kv_cache_oom", "line": "vllm: No available memory for the cache blocks"},
+        ],
+        collector_statuses=[{"name": "gpu", "ok": True}],
+    )
+    report.findings = run_rules(report)
+    redacted = redact_report(report)
+    assert [(f.rule_id, f.fix_commands) for f in run_rules(redacted)] == [(f.rule_id, f.fix_commands) for f in report.findings]
+    assert [f.explanation for f in redacted.findings] == [f.explanation for f in report.findings]
+    assert redacted.os == {"arch": "aarch64"}
+    assert redacted.docker["runtimes"] == ["nvidia"]
+    assert redacted.processes[0].detected_backend == "vllm"
+    assert redacted.collector_statuses[0].name == "gpu"

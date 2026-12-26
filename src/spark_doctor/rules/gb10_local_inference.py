@@ -126,17 +126,19 @@ def _eval_aarch64_wheel_gap(report: ScanReport) -> list[Finding]:
             confidence="low",
             evidence=evidence,
             explanation=(
-                "On aarch64 + Blackwell (sm_121) there is often no prebuilt wheel for "
-                "flash-attn / bitsandbytes, so `pip install` either fails to find one or "
-                "installs a CPU-only build. This is informational — many local-inference "
-                "workflows (vLLM, Ollama, llama.cpp) do not need these packages."
+                "flash-attn has no prebuilt aarch64 wheel on PyPI, so it must be built from source. "
+                "bitsandbytes has a wheel with GB10 (sm_121) support from version 0.49.0. This is "
+                "informational: many local-inference workflows (vLLM, Ollama, llama.cpp) do not "
+                "need these packages."
             ),
             recommended_actions=[
-                "If a workload needs them, build from source against CUDA 13 / sm_121, "
-                "or use an NGC container that bundles a matching build.",
-                "Otherwise ignore — these are not required for most serving setups.",
+                "If a workload needs bitsandbytes, install version 0.49.0 or newer: "
+                "pip install -U bitsandbytes",
+                "If a workload needs flash-attn, build it from source against CUDA 13 / sm_121, "
+                "or use an NGC container that bundles it.",
+                "Otherwise ignore this; most serving setups need neither.",
             ],
-            source_note="aarch64 + sm_121 frequently lacks prebuilt flash-attn/bitsandbytes wheels.",
+            source_note="PyPI: flash-attn ships source only; bitsandbytes 0.49.0+ aarch64 wheels include CUDA 13 / sm_121.",
         )
     ]
 

@@ -217,3 +217,19 @@ def test_tensor_parallel_uses_declared_topology_and_local_single_node_limit(
     recipe.runtime.tensor_parallel_size = tp
     result = validate_recipe(recipe, detected_gpu_count=detected_gpus)
     assert ("recipe.tensor_parallel_exceeds_gpu_count" not in _ids(result)) is valid
+
+
+@pytest.mark.parametrize(("backend", "image"), [
+    ("vllm", "docker.io/vllm/vllm-openai:latest"), ("sglang", "nvcr.io/nvidia/sglang:26.01-py3"), ("comfyui", "comfyui:latest"),
+])
+def test_usable_images_are_not_called_unknown(backend: str, image: str) -> None:
+    recipe = Recipe.model_validate({"name": "x", "model": "m", "backend": backend, "runtime": {"container_image": image}})
+    assert "recipe.container_mismatch_or_unknown" not in _ids(validate_recipe(recipe))
+
+
+def test_gpt_oss_and_underscore_flags_are_recognized() -> None:
+    recipe = Recipe.model_validate({
+        "name": "x", "model": "openai/gpt-oss-120b", "backend": "vllm",
+        "runtime": {"quantization": "mxfp4", "command": "vllm serve m --enforce_eager"},
+    })
+    assert {"recipe.mxfp4_moe_on_blackwell", "recipe.vllm_enforce_eager"} <= set(_ids(validate_recipe(recipe)))

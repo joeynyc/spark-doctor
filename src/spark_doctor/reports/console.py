@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
@@ -7,6 +9,16 @@ from rich.text import Text
 from ..models import ScanReport
 
 SEVERITY_COLOR = {"info": "cyan", "warning": "yellow", "critical": "red"}
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def printable(text: str) -> str:
+    """Drop control characters: an imported scan could otherwise send escape codes to the terminal."""
+    return _CONTROL_CHARS.sub("", text)
+
+
+def reading(value: float | None) -> str:
+    return "n/a" if value is None else str(value)
 
 
 def overall_status(report: ScanReport) -> str:
@@ -33,7 +45,7 @@ def render_console(report: ScanReport, console: Console) -> None:
     python_info = report.cuda_env.get("python")
     interpreter = (python_info.get("executable") if isinstance(python_info, dict) else None) or report.cuda_env.get("python_executable")
     if interpreter:
-        console.print(Text(f"Selected Python environment: {interpreter}"))
+        console.print(Text(printable(f"Selected Python environment: {interpreter}")))
         if not isinstance(python_info, dict):
             console.print("The Python probe did not complete; this environment was not assessed.")
         elif python_info.get("torch_import_ok") is False:
@@ -41,14 +53,16 @@ def render_console(report: ScanReport, console: Console) -> None:
 
     peak = report.gpu.get("peak")
     if peak:
-        util = peak.get("gpu_utilization_percent")
-        pwr = peak.get("gpu_power_draw_watts")
-        clk = peak.get("gpu_clock_mhz")
-        tmp = peak.get("gpu_temperature_c")
+        util = reading(peak.get("gpu_utilization_percent"))
+        pwr = reading(peak.get("gpu_power_draw_watts"))
+        clk = reading(peak.get("gpu_clock_mhz"))
+        tmp = reading(peak.get("gpu_temperature_c"))
         console.print(Text(
-            f"GPU peak during scan: util={util}%, power={pwr} W, "
-            f"clock={clk} MHz, temp={tmp} C  "
-            f"(samples={len(report.gpu_samples)}, sampler={report.gpu.get('sampler')})",
+            printable(
+                f"GPU peak during scan: util={util}%, power={pwr} W, "
+                f"clock={clk} MHz, temp={tmp} C  "
+                f"(samples={len(report.gpu_samples)}, sampler={report.gpu.get('sampler')})"
+            ),
             style="dim",
         ))
 
@@ -60,31 +74,31 @@ def render_console(report: ScanReport, console: Console) -> None:
     else:
         console.print("\n[bold]Findings:[/]")
         for i, f in enumerate(report.findings, start=1):
-            heading = Text(f"\n{i}. {f.title}", style="bold")
+            heading = Text(printable(f"\n{i}. {f.title}"), style="bold")
             heading.append(f"  [{f.severity}]", style=SEVERITY_COLOR[f.severity])
-            heading.append(f"  ({f.rule_id})", style="not bold")
+            heading.append(printable(f"  ({f.rule_id})"), style="not bold")
             console.print(heading)
             if f.evidence:
                 console.print("   Evidence:")
                 for e in f.evidence:
-                    console.print(Text(f"     - {e}"))
+                    console.print(Text(printable(f"     - {e}")))
             if f.explanation:
-                console.print(Text(f"   {f.explanation}"))
+                console.print(Text(printable(f"   {f.explanation}")))
             if f.recommended_actions:
                 console.print("   Next steps:")
                 for a in f.recommended_actions:
-                    console.print(Text(f"     - {a}"))
+                    console.print(Text(printable(f"     - {a}")))
             if f.fix_commands:
                 console.print("   Suggested commands (review before running):")
                 for cmd in f.fix_commands:
-                    console.print(Text(f"     {cmd}", style="bold cyan"))
+                    console.print(Text(printable(f"     {cmd}"), style="bold cyan"))
             if f.escalation_actions:
                 console.print("   Escalation:")
                 for a in f.escalation_actions:
-                    console.print(Text(f"     - {a}"))
+                    console.print(Text(printable(f"     - {a}")))
 
     errs = [s for s in report.collector_statuses if not s.ok or s.errors]
     if errs:
         console.print("\n[dim]Collector notes:[/]")
         for s in errs:
-            console.print(Text(f"  - {s.name}: ok={s.ok}; {', '.join(s.errors)}", style="dim"))
+            console.print(Text(printable(f"  - {s.name}: ok={s.ok}; {', '.join(s.errors)}"), style="dim"))

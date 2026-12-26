@@ -12,9 +12,11 @@ from .engine import Rule
 # and support actions its Xid catalog lists for GB-x00, the closest column to GB10. The rest
 # (13, 31, 43, 45, ...) are usually raised by an application bug or its teardown.
 _HARDWARE_XIDS = {
-    48, 61, 62, 63, 64, 74, 79, 92, 94, 95, 110, 119, 120, 140, 143, 156, 158, 160, 161,
+    48, 61, 62, 63, 64, 74, 79, 95, 110, 119, 120, 140, 143, 156, 158, 160, 161,
     167, 169, 171, 173, 175, 179, 181, 184, 186, 187,
 }
+# Memory errors the GPU corrected (92, a high rate of them) or kept to one application (94).
+_CONTAINED_MEMORY_XIDS = {92, 94}
 # Xid 154 names the recovery the GPU now needs: "... changed from 0x0 (None) to 0x1 (GPU Reset Required)".
 _XID_154_RECOVERY = re.compile(r"\bto 0x[0-9a-f]+ \([^)]*\b(?:reset|reboot)\b", re.IGNORECASE)
 
@@ -40,6 +42,8 @@ def _evaluate_oom(report: ScanReport) -> list[Finding]:
     if not kills:
         return log_evidence.carried_over(report, "memory.oom_killer")
 
+    # The evidence quotes five events, so the ones that set the severity come first.
+    kills.sort(key=lambda m: m.group("cgroup") is not None)
     host_kills = [m for m in kills if not m.group("cgroup")]
     evidence = [
         f"{'Container memory limit' if m.group('cgroup') else 'Kernel OOM killer'} killed "
@@ -47,7 +51,7 @@ def _evaluate_oom(report: ScanReport) -> list[Finding]:
         for m in kills[:5]
     ]
     if len(kills) > 5:
-        evidence.append(f"{len(kills) - 5} more OOM kill(s) since boot")
+        evidence.append(f"At least {len(kills) - 5} more OOM kill(s) since boot")
 
     if host_kills:
         explanation = (
@@ -91,11 +95,12 @@ def _evaluate_xid(report: ScanReport) -> list[Finding]:
     if not events:
         return log_evidence.carried_over(report, "gpu.xid_error")
 
+    events.sort(key=lambda m: not _is_hardware_xid(m))
     codes = sorted({int(m.group("code")) for m in events})
     hardware = sorted({int(m.group("code")) for m in events if _is_hardware_xid(m)})
     evidence = [f"Xid {m.group('code')}{m.group('rest').rstrip()[:160]}" for m in events[:5]]
     if len(events) > 5:
-        evidence.append(f"{len(events) - 5} more Xid event(s) since boot")
+        evidence.append(f"At least {len(events) - 5} more Xid event(s) since boot")
 
     if hardware:
         explanation = (
@@ -111,6 +116,19 @@ def _evaluate_xid(report: ScanReport) -> list[Finding]:
         escalation = [
             "If the same Xid returns after a reboot and updates, run NVIDIA Field Diagnostics "
             "and include this report in a forum or support post.",
+        ]
+    elif _CONTAINED_MEMORY_XIDS & set(codes):
+        explanation = (
+            f"The NVIDIA driver reported Xid {', '.join(map(str, codes))}. Xid 92 means the GPU is "
+            "correcting many memory errors, and Xid 94 means a memory error was kept to one "
+            "application. Other GPU work can continue."
+        )
+        actions = [
+            "If a program stopped at that time, restart it.",
+            "Reboot when convenient to reset the GPU.",
+        ]
+        escalation = [
+            "If Xid 92 or 94 keeps appearing, contact NVIDIA support and include this report.",
         ]
     else:
         explanation = (

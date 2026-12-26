@@ -13,9 +13,10 @@ backends:
   sglang:
     known_images:
       - lmsysorg/sglang
+      - nvcr.io/nvidia/sglang
   open-webui:
     known_images:
       - ghcr.io/open-webui/open-webui
+  # No public image to compare with: NVIDIA's playbook builds one locally.
   comfyui:
-    known_images:
-      - ghcr.io/comfyanonymous/comfyui
+    known_images: []

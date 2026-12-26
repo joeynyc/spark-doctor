@@ -28,10 +28,19 @@ SECRET_VALUE = (
 SECRET_RE = re.compile(
     rf"'(?P<single_prefix>(?:--)?{SECRET_NAMES}=)[^']*'{SHELL_WORD_PART}*"
     rf'|"(?P<double_prefix>(?:--)?{SECRET_NAMES}=)(?:\\.|[^"\\])*"{SHELL_WORD_PART}*'
-    rf"|(?P<prefix>(?<![\w-])(?:-{{0,2}}{SECRET_NAMES}\\?['\"]?[ \t]*[:=][ \t]*"
+    # `--api-key= --model x` is an empty value, so the next option is not its value.
+    rf"|(?P<prefix>(?<![\w-])(?:-{{0,2}}{SECRET_NAMES}\\?['\"]?[ \t]*(?::[ \t]*|=(?:[ \t]+(?!-))?)"
     rf"|--?{SECRET_NAMES}[ \t]+(?!--))){SECRET_VALUE}",
     re.IGNORECASE,
 )
+# The value when the whole match sits inside a quoted shell argument: it ends with that argument.
+# shlex.join writes an apostrophe inside single quotes as '"'"'. The value must run up to a quote that
+# can end an argument; anything else keeps the wider match, which hides more.
+VALUE_IN_QUOTES = {
+    "'": re.compile(r"""(?>(?:\\"[^"'\r\n]*"|"(?:'"'"'|[^"'])*"|'"'"'|\\[^']|[^\s'])+)(?='(?:\s|$))"""),
+    '"': re.compile(r"""(?>(?:\\"[^"\r\n]*\\"|\\.|'[^'"]*'|[^\s"\\])+)(?="(?:\s|$))"""),
+}
+_QUOTE_LOOKBACK = 4096
 # vLLM accepts several keys after one --api-key; elsewhere the next word is an ordinary argument.
 VLLM_EXTRA_KEYS_RE = re.compile(
     rf"((?<![\w-])--api[_-]key[ \t]+<redacted:secret>)(?:[ \t]+(?![-;&|<>]){SHELL_WORD_PART}+)+"
@@ -82,8 +91,11 @@ PASSWORD_STDIN_RE = re.compile(
     rf"(?P<prefix>(?<![\w-])(?:echo|printf)(?:[ \t]+-[A-Za-z]+)*[ \t]+)"
     rf"(?P<value>{SHELL_WORD_PART}+)(?P<tail>[ \t]*\|[ \t]*(?:sudo[ \t]+)?docker[ \t]+login\b)"
 )
+# Git remotes on public hosts and systemd instances such as user@1000.service are not addresses.
 EMAIL_RE = re.compile(
-    r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])"
+    r"(?<![\w.%+-])(?!git@(?:github\.com|gitlab\.com|bitbucket\.org|hf\.co)(?![\w-]))"
+    r"(?![\w.-]+@(?:\d+|tty\w+)\.(?:service|slice|scope|socket|timer|mount)(?![\w-]))"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])"
 )
 
 # Dotted quads glued to version syntax (v1.2.3.4, ==1.2.3.4, 1.2.3.4-1, 1.2.3.4+cu) are versions.
@@ -94,9 +106,12 @@ IPV4_CANDIDATE_RE = re.compile(
 )
 # `-v 10.0.0.5` is a verbose flag followed by an address, not a version.
 VERSION_CONTEXT_RE = re.compile(r"(?:(?<![\w-])v|\bversion)[ \t]*[:=]?[ \t]*$", re.IGNORECASE)
+FOUR_PART_VERSION_RE = re.compile(r"\d+(?:\.\d+){3}")
 PRIVATE_IPV4_NETWORKS = tuple(
     ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
 )
+# An account or machine named after a model server identifies nobody, and the rules match on these words.
+PRODUCT_NAMES = frozenset({"vllm", "sglang", "ollama", "comfyui", "litellm"})
 # `\w` covers `_`; `.` stays allowed on the right of a host so FQDNs such as `spark-1a2b.local` are caught.
 IDENTIFIER_LEFT = r"(?<!\w)(?<!\w[-./])"
 USER_RIGHT = r"(?!\w)(?![-./]\w)"
@@ -159,9 +174,34 @@ def _redact_ipv6(match: re.Match[str]) -> str:
     return match.group()
 
 
-def _redact_secret(match: re.Match[str]) -> str:
-    quote = {"single_prefix": "'", "double_prefix": '"'}.get(match.lastgroup, "")
-    return f"{quote}{match[match.lastgroup]}<redacted:secret>{quote}"
+def _secret_end(match: re.Match[str]) -> int:
+    """End of the value. Inside a quoted argument the pattern can take the closing quote for an
+    opening one and swallow the arguments after it, or stop at an escaped apostrophe."""
+    if match.lastgroup != "prefix":
+        return match.end()
+    ends: list[int] = []
+    before = match.string[max(0, match.start() - _QUOTE_LOOKBACK):match.start()]
+    for quote, value in VALUE_IN_QUOTES.items():
+        opened = before.rfind(quote)
+        if (
+            opened >= 0 and quote not in match["prefix"] and before.count(quote) % 2
+            and (opened == 0 or before[opened - 1] in " \t\n=")
+        ):
+            inner = value.match(match.string, match.end("prefix"))
+            if inner:
+                ends.append(inner.end())
+    return min(ends, default=match.end())
+
+
+def _redact_secrets(text: str) -> str:
+    out: list[str] = []
+    position = 0
+    while match := SECRET_RE.search(text, position):
+        quote = {"single_prefix": "'", "double_prefix": '"'}.get(match.lastgroup, "")
+        out += (text[position:match.start()], f"{quote}{match[match.lastgroup]}<redacted:secret>{quote}")
+        position = _secret_end(match)
+    out.append(text[position:])
+    return "".join(out)
 
 
 def _redact_user_credential(match: re.Match[str]) -> str:
@@ -216,7 +256,7 @@ def redact_text(
     ids = identifiers if identifiers is not None else _current_identifiers()
 
     # One pass keeps closing shell quotes and embedded placeholders inside their value.
-    text = SECRET_RE.sub(_redact_secret, text)
+    text = _redact_secrets(text)
     if "vllm" in text:
         text = VLLM_EXTRA_KEYS_RE.sub(r"\1", text)
     text = DOCKER_LOGIN_RE.sub(_redact_docker_login, text)
@@ -230,16 +270,20 @@ def redact_text(
     text = _replace_unredacted(text, GPU_UUID_RE, "<redacted:hardware_id>")
     text = _replace_unredacted(text, EMAIL_RE, "<redacted:email>")
 
-    home = ids.get("home")
-    if home and home != "/":
-        text = _replace_unredacted(text, re.compile(re.escape(home)), "<redacted:home>")
+    home = re.escape(ids.get("home", "").rstrip("/"))
+    if home:
+        # /home/joe must not match inside /home/joeann, nor /root inside /rootfs.
+        text = _replace_unredacted(text, re.compile(rf"{home}(?![\w-]|\.\w)"), "<redacted:home>")
     text = _replace_unredacted(text, HOME_PATH_RE, "<redacted:home>")
+    if home:
+        # What is left is a neighbour such as /data/joe-old, whose start still names the user.
+        text = _replace_unredacted(text, re.compile(rf"{home}(?!\w)"), "<redacted:home>")
     for user in (ids.get("user"), ids.get("sudo_user")):
-        if user and len(user) >= 2:
+        if user and len(user) >= 2 and user.lower() not in PRODUCT_NAMES:
             pattern = re.compile(rf"{IDENTIFIER_LEFT}{re.escape(user)}{USER_RIGHT}")
             text = _replace_unredacted(text, pattern, "<redacted:user>")
     for host in (ids.get("host"), ids.get("source_host")):
-        if host and len(host) >= 2:
+        if host and len(host) >= 2 and host.lower() not in PRODUCT_NAMES:
             name = re.escape(host)
             # Before a slash only a URL host counts; `<host>/image:tag` may be an image name.
             pattern = re.compile(rf"{IDENTIFIER_LEFT}{name}{HOST_RIGHT}|(?:(?<=://)|(?<=@)){name}(?=/)")
@@ -259,6 +303,7 @@ def redact_obj(
     include_network_identifiers: bool = False,
     identifiers: dict[str, str] | None = None,
     schema_keys: frozenset[str] = frozenset(),
+    values_are_versions: bool = False,
 ) -> Any:
     if identifiers is None:
         identifiers = _current_identifiers()
@@ -278,9 +323,17 @@ def redact_obj(
                 value: Any = "<redacted:secret>"
             elif isinstance(k, str) and HARDWARE_KEY_RE.fullmatch(k) and v is not None:
                 value = "<redacted:hardware_id>"
+            elif (
+                isinstance(v, str) and FOUR_PART_VERSION_RE.fullmatch(v)
+                and (values_are_versions or str(k).lower().endswith("version"))
+            ):
+                value = v
             else:
-                value = redact_obj(v, include_network_identifiers, identifiers, schema_keys)
-            if isinstance(k, str) and k not in schema_keys:
+                value = redact_obj(
+                    v, include_network_identifiers, identifiers, schema_keys, values_are_versions=k == "packages"
+                )
+            # A user or host named like a key (`arch`, `python`) must not rename it: rules look keys up.
+            if isinstance(k, str) and k not in schema_keys and k not in identifiers.values():
                 k = redact_text(k, include_network_identifiers=include_network_identifiers, identifiers=identifiers)
             # Distinct keys can redact to the same placeholder; the last one wins.
             out[k] = value
@@ -296,6 +349,19 @@ def _report_schema_keys() -> frozenset[str]:
     return frozenset(name for model in models for name in model["properties"])
 
 
+# Fields that hold Spark Doctor's own words. A user or host name that is an ordinary word (`high`,
+# `docker`) must not change them: that breaks suggested commands and fails validation.
+_OWN_WORDS = {
+    "findings": (
+        "rule_id", "title", "severity", "confidence", "explanation", "recommended_actions",
+        "fix_commands", "escalation_actions", "source_note",
+    ),
+    "log_evidence": ("source", "signal"),
+    "collector_statuses": ("name",),
+    "processes": ("detected_backend",),
+}
+
+
 def redact_report(report: ScanReport, *, include_network_identifiers: bool = False) -> ScanReport:
     """Return a new ScanReport with redacted content."""
     data = report.model_dump(mode="json")
@@ -306,5 +372,11 @@ def redact_report(report: ScanReport, *, include_network_identifiers: bool = Fal
         if len(parts) >= 3 and parts[0] in {"Linux", "Darwin"}:
             identifiers["source_host"] = parts[1]
     redacted = redact_obj(data, include_network_identifiers, identifiers, _report_schema_keys())
+    for section, fields in _OWN_WORDS.items():
+        for original, item in zip(data[section] or (), redacted[section] or ()):
+            for name in fields:
+                item[name] = redact_obj(original[name], include_network_identifiers, {})
+    for name in {"runtimes", "default_runtime"} & data["docker"].keys():
+        redacted["docker"][name] = redact_obj(data["docker"][name], include_network_identifiers, {})
     redacted["anonymized"] = True
     return ScanReport.model_validate(redacted)

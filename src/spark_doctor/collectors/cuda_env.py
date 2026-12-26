@@ -93,7 +93,8 @@ print(json.dumps({"optional_gpu_packages": optional}))
 
 
 def parse_smi_cuda_version(text: str) -> str | None:
-    m = re.search(r"CUDA Version:\s*([0-9]+(?:\.[0-9]+)?)", text)
+    # Drivers from the R610 branch on print "CUDA UMD Version".
+    m = re.search(r"CUDA (?:UMD )?Version:\s*([0-9]+(?:\.[0-9]+)?)", text)
     return m.group(1) if m else None
 
 
@@ -119,8 +120,15 @@ def _run_python_probes(
     out: dict[str, Any],
     status: CollectorStatus,
 ) -> None:
+    env = dict(os.environ)
+    if "PYTHONPATH" in env:
+        # Relative entries mean the user's directory, not the probe's. Empty ones mean the cwd,
+        # which must not shadow the inspected modules.
+        env["PYTHONPATH"] = os.pathsep.join(
+            os.path.abspath(p) for p in env["PYTHONPATH"].split(os.pathsep) if p
+        )
     # First torch import on this platform can take tens of seconds.
-    probe = run([executable, "-B", "-c", _PY_PROBE], timeout=60, cwd=probe_dir)
+    probe = run([executable, "-B", "-c", _PY_PROBE], timeout=60, cwd=probe_dir, env=env)
     if probe.ok and probe.stdout.strip():
         try:
             parsed = json.loads(probe.stdout.strip().splitlines()[-1])
@@ -139,7 +147,7 @@ def _run_python_probes(
         status.errors.append(f"python probe: {probe.error or 'empty output'}")
 
     if "python" in out:
-        opt = run([executable, "-B", "-c", _OPTIONAL_PKG_PROBE], timeout=60, cwd=probe_dir)
+        opt = run([executable, "-B", "-c", _OPTIONAL_PKG_PROBE], timeout=60, cwd=probe_dir, env=env)
         if opt.ok and opt.stdout.strip():
             try:
                 parsed = json.loads(opt.stdout.strip().splitlines()[-1])

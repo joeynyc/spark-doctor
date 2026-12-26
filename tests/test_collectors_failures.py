@@ -329,3 +329,22 @@ def test_missing_ibstat_on_connectx_only_matters_without_rdma(
     assert data["interfaces"][0]["connectx_like"] is True
     assert any("ibstat" in e for e in status.errors) is (not rdma_ok)
     assert ScanReport(network=data, collector_statuses=[status]).incomplete is (not rdma_ok)
+
+
+def test_bonding_control_file_is_not_an_interface(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(network.glob, "glob", lambda _: ["/sys/class/net/bonding_masters", "/sys/class/net/lo"])
+    monkeypatch.setattr(network, "run", lambda *a, **kw: result(error="command_not_found"))
+    data, status = network.collect_network()
+    assert data["interfaces"] == []
+    assert status.errors == []
+
+
+@pytest.mark.parametrize(("returncode", "recorded"), [(1, False), (2, True)])
+def test_dpkg_pattern_without_a_match_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, recorded: bool
+) -> None:
+    failed = ShellResult(False, "nvidia-driver 1.0\n", error="nonzero_exit", returncode=returncode)
+    monkeypatch.setattr(os_info, "run", lambda args, **kw: failed if args[0] == "dpkg-query" else result("Linux x"))
+    data, status = os_info.collect_os()
+    assert data["packages"] == {"nvidia-driver": "1.0"}
+    assert any("dpkg-query" in e for e in status.errors) is recorded
