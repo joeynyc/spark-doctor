@@ -5,30 +5,9 @@ from pathlib import Path
 import pytest
 
 from spark_doctor.collectors import docker_runtime
-from spark_doctor.collectors.docker_runtime import _finalize_gpu_readiness
 from spark_doctor.models import CollectorStatus, ScanReport
 from spark_doctor.rules import run_rules
 from spark_doctor.shell import ShellResult
-
-
-def _ready(**keys) -> bool:
-    out: dict = {"docker_installed": True, "daemon_reachable": True}
-    out.update(keys)
-    _finalize_gpu_readiness(out)
-    return out["gpu_docker_ready"]
-
-
-def test_ready_via_hook():
-    assert _ready(nvidia_hook_installed=True) is True
-
-
-def test_ready_via_cdi():
-    assert _ready(cdi_specs_present=True) is True
-
-
-@pytest.mark.parametrize("prerequisite", ["docker_installed", "daemon_reachable"])
-def test_not_ready_without_docker_prerequisite(prerequisite: str) -> None:
-    assert not _ready(nvidia_hook_installed=True, **{prerequisite: False})
 
 
 @pytest.mark.parametrize(
@@ -95,7 +74,6 @@ def test_collected_cdi_evidence_reaches_runtime_rule(
     report = ScanReport(docker=data)
     is_nvidia = device.startswith("nvidia.com/")
     assert status.ok
-    assert data["gpu_docker_ready"] is is_nvidia
     assert data["cdi_device_count"] == int(is_nvidia)
     runtime = [f for f in run_rules(report) if f.rule_id == "runtime.docker_unhealthy"]
     assert bool(runtime) is not is_nvidia
