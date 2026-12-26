@@ -110,19 +110,6 @@ def _cdi_list_device_count(status: CollectorStatus) -> int:
     })
 
 
-def _finalize_gpu_readiness(out: dict[str, Any]) -> None:
-    """Require a reachable Docker daemon and a detected GPU-injection path."""
-    out["gpu_docker_ready"] = bool(
-        out.get("docker_installed")
-        and out.get("daemon_reachable")
-        and (
-            out.get("nvidia_runtime_available")
-            or out.get("cdi_specs_present")
-            or out.get("nvidia_hook_installed")
-        )
-    )
-
-
 def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
     status = CollectorStatus(name="docker", ok=True)
     out: dict[str, Any] = {
@@ -136,8 +123,6 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
         "socket_accessible": False,
         # Unknown until `docker info` has listed the runtimes.
         "nvidia_runtime_available": None,
-        "gpu_container_running": False,
-        "gpu_docker_ready": False,
         "runtimes": [],
         "containers": [],
     }
@@ -200,39 +185,14 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
         for line in ps.stdout.strip().splitlines():
             try:
                 container = json.loads(line)
-                if not isinstance(container, dict) or not isinstance(container.get("ID"), str):
-                    raise ValueError("missing container ID")
+                if not isinstance(container, dict):
+                    raise ValueError("expected an object")
                 containers.append(container)
             except ValueError:
                 status.errors.append("docker ps: unparseable container row")
         out["containers"] = containers
-
-        for c in containers:
-            cid = c["ID"]
-            inspect = run(
-                [*command, "inspect", "--format", "{{json .HostConfig.DeviceRequests}}", cid],
-                timeout=5,
-                env=env,
-            )
-            if inspect.ok:
-                try:
-                    requests = json.loads(inspect.stdout)
-                    if requests is not None and (
-                        not isinstance(requests, list) or not all(isinstance(r, dict) for r in requests)
-                    ):
-                        raise ValueError("invalid device requests")
-                except ValueError:
-                    status.errors.append(f"docker inspect {cid}: unparseable device requests")
-                    requests = None
-                if requests:
-                    out["gpu_container_running"] = True
-            # A container removed since `docker ps` is not a failed check.
-            elif not re.search(r"no such (?:object|container)", inspect.stderr, re.IGNORECASE):
-                status.errors.append(inspect.failure(f"docker inspect {cid}"))
     else:
         status.errors.append(ps.failure("docker ps"))
-
-    _finalize_gpu_readiness(out)
 
     status.ok = out["daemon_reachable"]
     return out, status

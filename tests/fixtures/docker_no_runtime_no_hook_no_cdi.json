@@ -30,7 +30,6 @@
     "daemon_reachable": true,
     "socket_accessible": true,
     "nvidia_runtime_available": false,
-    "gpu_container_running": false,
     "runtimes": ["runc"],
     "containers": []
   },
