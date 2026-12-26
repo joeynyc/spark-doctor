@@ -120,9 +120,11 @@ def _eval_torch_cu12(report: ScanReport) -> list[Finding]:
         return []
     # On real GB10 hardware a cu128 wheel (sm_120 kernels) runs; a cu126 wheel reports
     # cuda.is_available() True but every kernel fails with "no kernel image is available".
+    # compute_* entries are PTX, which the driver compiles for the GPU at load time, so those
+    # builds are left to the milder arch-list warning.
     arch_list = py.get("torch_arch_list")
     if isinstance(arch_list, list) and arch_list:
-        if _has_gb10_kernels(arch_list):
+        if _has_gb10_kernels(arch_list) or any(str(a).startswith("compute_") for a in arch_list):
             return []
     elif (_minor(torch_cuda) or 0) >= 8:
         return []

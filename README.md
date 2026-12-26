@@ -57,13 +57,13 @@ An explicitly CPU-tagged PyTorch build with no CUDA support produces a warning f
 | `memory.uma_pressure` | Low `MemAvailable`, memory PSI `avg10` (percent of time stalled: warning at full ≥ 1% or some ≥ 10%, critical at full ≥ 5%), or heavy swap use. |
 | `runtime.docker_unhealthy` | Docker/NVIDIA container runtime missing or misconfigured. |
 | `backend.multiple_heavy_models` | Two or more heavy model servers (≥ ~1 GB RSS) running concurrently, whether different backends or separate instances of the same backend. Worker processes (e.g. vLLM `EngineCore`) count toward their parent server. Scans saved without parent PIDs only compare distinct backends. |
-| `cuda.torch_cu12_wheel` | A CUDA 12 PyTorch build with no kernels GB10 can run (e.g. cu126); cu128+ wheels with `sm_120` kernels are not flagged. |
+| `cuda.torch_cu12_wheel` | A CUDA 12 PyTorch build with no kernels GB10 can run (e.g. the cu126 wheels); cu128+ wheels with `sm_120` kernels are not flagged, and builds that carry PTX (`compute_*`) get the milder `cuda.sm121_not_in_arch_list` warning. |
 | `cuda.libcudart_missing` | Package linked against a CUDA runtime (`libcudart.so.N`) that is not installed. |
 | `cuda.sm121_not_in_arch_list` | PyTorch build ships no kernels that run on GB10 (`sm_120`, `sm_121`, or `sm_121a`); arch-specific `sm_120a` alone does not count. |
 | `cuda.nvcc_toolkit_mismatch` | `nvcc` on PATH is older than the driver's CUDA version. |
 | `backend.kv_cache_oom` | vLLM "No available memory for the cache blocks" in the system journal, on a line that mentions vLLM — CUDA-graph memory squeezed out the KV cache (fix: `--enforce-eager`), a distinct failure from host `memory.uma_pressure`. |
 | `memory.oom_killer` | Kernel OOM killer fired this boot (critical), or a container hit its own memory limit (warning). |
-| `gpu.xid_error` | `NVRM: Xid` GPU errors this boot; driver/hardware-class Xids are critical, application-class ones a warning. |
+| `gpu.xid_error` | `NVRM: Xid` GPU errors this boot; Xids that point to a driver, firmware or hardware fault are critical, as is an Xid 154 asking for a reset or reboot; application-class ones are a warning. |
 | `network.nic_link_below_1g` | An active interface with a known link speed below 1 Gb/s. |
 | `backend.nemotron_v3_discards_primed_reasoning` | vLLM 0.22.1 in the inspected Python environment and a process launched from that environment's `bin` directory using the `nemotron_v3` reasoning parser; prompt priming still needs manual verification. |
 | `cuda.aarch64_prebuilt_wheel_gap` | Optional flash-attn or bitsandbytes imports fail or report a CPU-only build on aarch64 + GB10. |
@@ -91,8 +91,8 @@ Reports are anonymized by default:
 - All IPv4 addresses (private, public, CGNAT, link-local), IPv6 (including global, link-local, and scoped addresses), and MAC addresses redacted unless `--include-network-identifiers`. Dotted version strings are not treated as addresses.
 - Email addresses redacted.
 - Hardware serial/UUID fields, English firmware serial-number/UUID lines, and NVIDIA GPU UUIDs redacted. Firmware probes use a per-process C locale for stable labels without changing system settings. Firmware model GUIDs and version numbers are preserved. `--include-network-identifiers` does not expose hardware identifiers; only `--include-sensitive-data` bypasses this protection on scans and exports.
-- HF, NGC, OpenAI, GitHub, bearer, JWT, and SSH-key patterns redacted.
-- Credentials in process arguments (including `--api-key VALUE`, `curl -u user:pass`, `docker login -p`), URL userinfo (`scheme://user:pass@host`), and structured secret fields redacted. Dictionary keys are redacted as well as values.
+- HF, NGC, OpenAI, GitHub, bearer, JWT, and SSH-key patterns redacted, as are `Authorization` header values.
+- Credentials in process arguments (including `--api-key VALUE`, every key after vLLM's `--api-key`, `curl -u user:pass`, `docker login -p`), URL userinfo (`scheme://user:pass@host`), and structured secret fields redacted. Dictionary keys are redacted as well as values.
 - Logs (`dmesg`, `journalctl`) are read locally so log-based checks can run. By default a saved scan keeps only the individual log lines that matched a check (`log_evidence`, tagged kernel or journal), redacted like the rest of the report, so `doctor --from` reproduces the same log-based findings. Full raw log tails (last 200 `dmesg` lines and 300 journal lines) are saved only with `--include-logs`. `--no-logs` skips reading logs entirely.
 
 `doctor` and `report` reapply redaction to imported scans by default. `--include-network-identifiers` keeps network identifiers; `--include-sensitive-data` explicitly keeps raw data, including credentials, and replaces the old `scan --no-anonymize` option. Review any report before sharing: automatic redaction cannot recognize every possible secret.

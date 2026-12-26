@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from spark_doctor.log_evidence import kernel_evidence
 from spark_doctor.models import ScanReport
 from spark_doctor.rules import run_rules
@@ -44,6 +46,19 @@ def test_application_xid_is_warning_without_reboot_advice() -> None:
     assert finding.severity == "warning"
     assert not any("reboot" in a.lower() for a in finding.recommended_actions)
     assert not finding.escalation_actions
+
+
+@pytest.mark.parametrize("message,severity", [
+    ("154, GPU recovery action changed from 0x0 (None) to 0x1 (GPU Reset Required)", "critical"),
+    ("154, GPU recovery action changed from 0x0 (None) to 0x2 (Node Reboot Required)", "critical"),
+    ("154, GPU recovery action changed from 0x1 (GPU Reset Required) to 0x0 (None)", "warning"),
+    ("140, pid=1, unrecovered ECC error", "critical"),
+    ("31, pid=1, MMU fault", "warning"),
+])
+def test_xid_severity_follows_the_recovery_nvidia_asks_for(message: str, severity: str) -> None:
+    finding = rule_gpu_xid_error.fn(_logs(f"kernel: NVRM: Xid (PCI:000f:01:00): {message}"))[0]
+    assert finding.severity == severity
+    assert any("reboot" in a.lower() for a in finding.recommended_actions) is (severity == "critical")
 
 
 def test_clean_logs_produce_no_kernel_findings() -> None:

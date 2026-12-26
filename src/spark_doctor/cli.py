@@ -125,6 +125,7 @@ def _write_output(path: Path, text: str) -> None:
 
 def _save_default(report: ScanReport) -> Path:
     stamp = report.created_at.strftime("%Y-%m-%dT%H%M%S")
+    text = report.model_dump_json(indent=2)
     try:
         for directory in (SPARK_DIR, REPORTS_DIR):
             directory.mkdir(mode=0o700, exist_ok=True)
@@ -137,7 +138,7 @@ def _save_default(report: ScanReport) -> Path:
                 suffix += 1
                 continue
             with fh:
-                fh.write(report.model_dump_json(indent=2))
+                fh.write(text)
             return path
     except OSError as error:
         _output_error(REPORTS_DIR, error)

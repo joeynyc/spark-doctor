@@ -52,6 +52,14 @@ def test_cu12_wheel_flags_only_builds_without_gb10_kernels(
     assert ("cuda.torch_cu12_wheel" in _cuda_findings(report)) is flagged
 
 
+def test_cu12_build_with_ptx_gets_the_milder_arch_warning() -> None:
+    report = _load("cuda_wheel_mismatch.json")
+    report.cuda_env["python"]["torch_arch_list"] = ["sm_80", "sm_86", "sm_90", "compute_90"]
+    findings = _cuda_findings(report)
+    assert "cuda.torch_cu12_wheel" not in findings
+    assert findings["cuda.sm121_not_in_arch_list"].severity == "warning"
+
+
 def test_cu12_wheel_is_not_flagged_on_other_gpus():
     report = _load("cuda_wheel_mismatch.json")
     report.gpu = {"name": "NVIDIA GeForce RTX 5090", "gpus": [{"name": "NVIDIA GeForce RTX 5090"}]}

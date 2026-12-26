@@ -14,19 +14,31 @@ from ..models import ScanReport
 
 REDACTION_RE = re.compile(r"(<redacted:[a-z0-9_]+>)")
 SECRET_NAMES = (
-    r"(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|password|secret|token|(?:access|auth|hf)[_-]token|"
-    r"(?:openai|ngc)[_-]api[_-]?key|client[_-]secret|aws[_-]secret[_-]access[_-]key)"
+    # `/etc/passwd:/etc/passwd` is a mount, not an assignment.
+    r"(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|(?:secret|master)[_-]?key|(?:pg)?password|(?<!/)passwd|passphrase|"
+    r"mysql[_-]pwd|(?:client)?secret|(?:access|auth|refresh)?token|aws[_-]secret[_-]access[_-]key)"
 )
 SHELL_WORD_PART = r'''(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s'"\\])'''
+_QUOTED_ITEM = r"""(?:'[^'\r\n]*'|"[^"\r\n]*")"""
+# A list of quoted keys, or JSON escaped inside a shell string, counts as one value.
+SECRET_VALUE = (
+    rf"(?:\[[ \t]*{_QUOTED_ITEM}(?:[ \t]*,[ \t]*{_QUOTED_ITEM})*[ \t]*\]{SHELL_WORD_PART}*"
+    rf'|\\"[^"\r\n]*"{SHELL_WORD_PART}*|{SHELL_WORD_PART}+)'
+)
 SECRET_RE = re.compile(
     rf"'(?P<single_prefix>(?:--)?{SECRET_NAMES}=)[^']*'{SHELL_WORD_PART}*"
     rf'|"(?P<double_prefix>(?:--)?{SECRET_NAMES}=)(?:\\.|[^"\\])*"{SHELL_WORD_PART}*'
-    rf"|(?P<prefix>(?<![\w-])(?:(?:--)?{SECRET_NAMES}['\"]?[ \t]*[:=][ \t]*"
-    rf"|--{SECRET_NAMES}[ \t]+(?!--))){SHELL_WORD_PART}+",
+    rf"|(?P<prefix>(?<![\w-])(?:-{{0,2}}{SECRET_NAMES}\\?['\"]?[ \t]*[:=][ \t]*"
+    rf"|--?{SECRET_NAMES}[ \t]+(?!--))){SECRET_VALUE}",
     re.IGNORECASE,
 )
+# vLLM accepts several keys after one --api-key; elsewhere the next word is an ordinary argument.
+VLLM_EXTRA_KEYS_RE = re.compile(
+    rf"((?<![\w-])--api[_-]key[ \t]+<redacted:secret>)(?:[ \t]+(?![-;&|<>]){SHELL_WORD_PART}+)+"
+)
 SECRET_KEY_RE = re.compile(rf"(?:{SECRET_NAMES}|authorization)", re.IGNORECASE)
-HOME_PATH_RE = re.compile(r'''(?<![\w])/(?:home|Users)/[^/\s"'<>:;,()]+''')
+# The second lookbehind covers a path glued to a short option, as in `docker run -v/home/other:/x`.
+HOME_PATH_RE = re.compile(r'''(?:(?<!\w)|(?<=[\s"']-[A-Za-z]))/(?:home|Users)/[^/\s"'<>:;,()]+''')
 
 
 TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -36,14 +48,18 @@ TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bnvapi-[A-Za-z0-9_\-]{20,}\b"), "<redacted:ngc_token>"),
     # GitHub classic and fine-grained tokens
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "<redacted:github_token>"),
-    # Generic bearer / authorization
-    (re.compile(r"(?i)(?<![\w-])(Bearer|Token)\s+(?!--)[A-Za-z0-9_\-\.=]{12,}"), r"\1 <redacted:token>"),
+    (re.compile(r"(?i)(authorization\\?['\"]?[ \t]*[:=][ \t]*\\?['\"]?(?:Basic|Bearer|Token)[ \t]+)[^\s'\"<>,\\]+"),
+     r"\1<redacted:token>"),
+    (re.compile(r"(?i)(?<![\w-])(Bearer)\s+(?!--)[A-Za-z0-9_\-\.=+/~]{12,}"), r"\1 <redacted:token>"),
+    # No slash here: file paths often follow the word "token".
+    (re.compile(r"(?i)(?<![\w-])(Token)\s+(?!--)[A-Za-z0-9_\-\.=]{12,}"), r"\1 <redacted:token>"),
     # AWS-style
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "<redacted:aws_key>"),
     # JWT
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"), "<redacted:jwt>"),
-    # OpenAI sk- keys
-    (re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"), "<redacted:sk_token>"),
+    # Listed prefixes only, so names such as `sk-hynix-...` stay readable.
+    (re.compile(r"\bsk-(?:(?:proj|svcacct|admin|None|ant|or)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}\b)"),
+     "<redacted:sk_token>"),
     # SSH private key blocks
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
      "<redacted:private_key>"),
@@ -51,20 +67,25 @@ TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 # The lookbehind pins matches to the start of a scheme so long dotted runs are scanned once.
 URL_USERINFO_RE = re.compile(
-    r"(?<![\w+.-])([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@:'\"<>]*:[^\s/@'\"<>]*@"
+    r"(?<![\w+.-])([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@:'\"<>]*:[^\s/'\"<>]*@"
 )
 USER_CREDENTIAL_RE = re.compile(
-    rf"(?P<prefix>(?<![\w-])(?:-[uU](?:[ \t]+|=)?|--(?:proxy-)?user(?:[ \t]+|=))(?!-))"
+    rf"(?P<prefix>(?<![\w-])(?:-[uU](?:[ \t]+|=)?|-[A-Za-z]{{1,6}}[uU][ \t]+|--(?:proxy-)?user(?:[ \t]+|=))(?!-))"
     rf"(?P<value>{SHELL_WORD_PART}+)"
 )
 UID_GID_RE = re.compile(r"\d+:\d+")
 # Stops at shell separators so a following `docker run -p 8000:8000` keeps its port mapping.
-DOCKER_LOGIN_RE = re.compile(r"(?<![\w-])docker[ \t]+login\b[^\r\n;&|]*")
+# Separators inside quotes belong to the password. The atomic, bounded group for global options
+# (`docker --config DIR login`) keeps hostile text from forcing rescans.
+DOCKER_LOGIN_RE = re.compile(
+    r"(?<![\w-])docker(?>(?:[ \t]+-[\w-]{1,40}(?:(?:=|[ \t]+(?!-|login\b))[^\s'\"\\;&|]{1,200})?){0,8})[ \t]+login\b"
+    r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\r\n;&|\\])*"""
+)
 DOCKER_PASSWORD_RE = re.compile(
-    rf"(?P<prefix>(?<![\w-])-p(?:[ \t]+|=)?)(?!-|<redacted:)(?P<value>{SHELL_WORD_PART}+)"
+    rf"(?P<prefix>(?<![\w-])-p(?:[ \t]+|=)?)(?!-)(?P<value>{SHELL_WORD_PART}+)"
 )
 PASSWORD_STDIN_RE = re.compile(
-    rf"(?P<prefix>(?<![\w-])(?:echo|printf)(?:[ \t]+-[A-Za-z]+)*[ \t]+)(?!<redacted:)"
+    rf"(?P<prefix>(?<![\w-])(?:echo|printf)(?:[ \t]+-[A-Za-z]+)*[ \t]+)"
     rf"(?P<value>{SHELL_WORD_PART}+)(?P<tail>[ \t]*\|[ \t]*(?:sudo[ \t]+)?docker[ \t]+login\b)"
 )
 EMAIL_RE = re.compile(
@@ -72,8 +93,13 @@ EMAIL_RE = re.compile(
 )
 
 # Dotted quads glued to version syntax (v1.2.3.4, ==1.2.3.4, 1.2.3.4-1, 1.2.3.4+cu) are versions.
-IPV4_CANDIDATE_RE = re.compile(r"(?<![\w.+\-])(?<!==)(?:\d{1,3}\.){3}\d{1,3}(?![\w+\-]|\.\d)")
-VERSION_CONTEXT_RE = re.compile(r"\b(?:v|version)[ \t]*[:=]?[ \t]*$", re.IGNORECASE)
+# A dash between two quads is an address range.
+IPV4_CANDIDATE_RE = re.compile(
+    r"(?:(?<![\w.+\-])(?<!==)|(?<=\.\d-)|(?<=\.\d\d-)|(?<=\.\d{3}-))(?:\d{1,3}\.){3}\d{1,3}"
+    r"(?![\w+]|-(?!(?:\d{1,3}\.){3}\d)|\.\d)"
+)
+# `-v 10.0.0.5` is a verbose flag followed by an address, not a version.
+VERSION_CONTEXT_RE = re.compile(r"(?:(?<![\w-])v|\bversion)[ \t]*[:=]?[ \t]*$", re.IGNORECASE)
 PRIVATE_IPV4_NETWORKS = tuple(
     ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
 )
@@ -82,19 +108,24 @@ IDENTIFIER_LEFT = r"(?<!\w)(?<!\w[-./])"
 USER_RIGHT = r"(?!\w)(?![-./]\w)"
 HOST_RIGHT = r"(?!\w)(?![-/]\w)"
 
-MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
+# systemd names USB network adapters after their MAC address, e.g. `enxa1b2c3d4e5f6`.
+MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|(?<=\b(?:en|wl)x)[0-9a-f]{12}\b")
 IPV6_CANDIDATE_RE = re.compile(
     r"(?<!\w)[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.~-]+)?"
 )
-HARDWARE_KEY_RE = re.compile(r"(?:serial(?:[ _-]*number)?|(?:gpu[ _-]*)?uuid)", re.IGNORECASE)
+RDMA_GUID_LABEL = r"(?:node|port|system[ _-]*image)[ _-]*guid"
+HARDWARE_KEY_RE = re.compile(
+    rf"(?:serial(?:[ _-]*number)?|(?:gpu[ _-]*)?uuid|{RDMA_GUID_LABEL})", re.IGNORECASE
+)
 HARDWARE_LINE_RE = re.compile(
-    r"^([ \t|+`?\-\u2500-\u257f]*(?:serial(?:[ _-]*number)?|uuid)[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*",
+    rf"^([ \t|+`?\-\u2500-\u257f]*(?:serial(?:[ _-]*number)?|uuid|{RDMA_GUID_LABEL})[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*",
     re.IGNORECASE | re.MULTILINE,
 )
 GPU_UUID_RE = re.compile(
     r"\b(?:MIG-)?(?:GPU-|MIG-)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.IGNORECASE,
 )
+USB_SERIAL_RE = re.compile(r"(\busb [\d.-]+: SerialNumber: )[^\r\n]+")
 
 
 def _replace_unredacted(
@@ -178,6 +209,8 @@ def _current_identifiers() -> dict[str, str]:
         out["host"] = socket.gethostname()
     except Exception:  # noqa: BLE001
         pass
+    if sudo_user := os.environ.get("SUDO_USER"):
+        out["sudo_user"] = sudo_user
     out["home"] = os.path.expanduser("~")
     return out
 
@@ -194,6 +227,8 @@ def redact_text(
 
     # One pass keeps closing shell quotes and embedded placeholders inside their value.
     text = SECRET_RE.sub(_redact_secret, text)
+    if "vllm" in text:
+        text = VLLM_EXTRA_KEYS_RE.sub(r"\1", text)
     text = DOCKER_LOGIN_RE.sub(_redact_docker_login, text)
     text = PASSWORD_STDIN_RE.sub(r"\g<prefix><redacted:secret>\g<tail>", text)
     text = _replace_unredacted(text, URL_USERINFO_RE, r"\1<redacted:credentials>@")
@@ -201,6 +236,7 @@ def redact_text(
     for pattern, replacement in TOKEN_PATTERNS:
         text = _replace_unredacted(text, pattern, replacement)
     text = _replace_unredacted(text, HARDWARE_LINE_RE, r"\1<redacted:hardware_id>")
+    text = _replace_unredacted(text, USB_SERIAL_RE, r"\1<redacted:hardware_id>")
     text = _replace_unredacted(text, GPU_UUID_RE, "<redacted:hardware_id>")
     text = _replace_unredacted(text, EMAIL_RE, "<redacted:email>")
 
@@ -208,13 +244,15 @@ def redact_text(
     if home and home not in ("/", ""):
         text = _replace_unredacted(text, re.compile(re.escape(home)), "<redacted:home>")
     text = _replace_unredacted(text, HOME_PATH_RE, "<redacted:home>")
-    user = ids.get("user")
-    if user and len(user) >= 2:
-        pattern = re.compile(rf"{IDENTIFIER_LEFT}{re.escape(user)}{USER_RIGHT}")
-        text = _replace_unredacted(text, pattern, "<redacted:user>")
+    for user in (ids.get("user"), ids.get("sudo_user")):
+        if user and len(user) >= 2:
+            pattern = re.compile(rf"{IDENTIFIER_LEFT}{re.escape(user)}{USER_RIGHT}")
+            text = _replace_unredacted(text, pattern, "<redacted:user>")
     for host in (ids.get("host"), ids.get("source_host")):
         if host and len(host) >= 2:
-            pattern = re.compile(rf"{IDENTIFIER_LEFT}{re.escape(host)}{HOST_RIGHT}")
+            name = re.escape(host)
+            # Before a slash only a URL host counts; `<host>/image:tag` may be an image name.
+            pattern = re.compile(rf"{IDENTIFIER_LEFT}{name}{HOST_RIGHT}|(?:(?<=://)|(?<=@)){name}(?=/)")
             text = _replace_unredacted(text, pattern, "<redacted:host>")
 
     if not include_network_identifiers:

@@ -127,6 +127,11 @@ def _detect_backend(name: str, argv: list[str]) -> str | None:
     return None
 
 
+def _printable(text: str) -> str:
+    # psutil keeps undecodable bytes as lone surrogates, which cannot be written to a report.
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def collect_processes(limit: int = 50) -> tuple[list[ProcessInfo], CollectorStatus]:
     status = CollectorStatus(name="processes", ok=True)
     out: list[ProcessInfo] = []
@@ -162,9 +167,9 @@ def collect_processes(limit: int = 50) -> tuple[list[ProcessInfo], CollectorStat
 
     procs.sort(key=lambda x: x[0], reverse=True)
     for rss, info in procs[:limit]:
-        cmdline = info.get("cmdline") or []
+        cmdline = [_printable(arg) for arg in info.get("cmdline") or []]
         args_str = shlex.join(cmdline)
-        name = info.get("name") or (cmdline[0] if cmdline else "")
+        name = _printable(info.get("name") or (cmdline[0] if cmdline else ""))
         backend = _detect_backend(name or "", cmdline)
         out.append(
             ProcessInfo(

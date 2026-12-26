@@ -346,6 +346,61 @@ def test_keeps_user_flags_and_urls_without_credentials(text: str) -> None:
     assert redact_text(text, identifiers=IDS) == text
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("vllm serve m --api-key K1fake K2fake --port 1", "vllm serve m --api-key <redacted:secret> --port 1"),
+    ("other --api-key K1fake input.txt", "other --api-key <redacted:secret> input.txt"),
+    ("args: {'api_key': ['K1fake', 'K2fake'], 'port': 1}", "args: {'api_key': <redacted:secret> 'port': 1}"),
+    ("use sk-proj-FAKE_fake-FAKEfake1234567890 now", "use <redacted:sk_token> now"),
+    ("use sk-svcacct-FAKE_fake-FAKEfake1234567890 now", "use <redacted:sk_token> now"),
+    ("x --header 'Authorization: Bearer abcdefghijkl/mnop+qrs=='", "x --header 'Authorization: Bearer <redacted:token>'"),
+    ("x --header 'Authorization: Bearer short'", "x --header 'Authorization: Bearer <redacted:token>'"),
+    ("x --header 'Authorization: Basic dXNlcjpwYXNz'", "x --header 'Authorization: Basic <redacted:token>'"),
+    ("got Bearer abcdefghijkl/mnop+qrs== back", "got Bearer <redacted:token> back"),
+    ("docker run -e WEBUI_SECRET_KEY=fake -e X=1 img", "docker run -e WEBUI_SECRET_KEY=<redacted:secret> -e X=1 img"),
+    ("LITELLM_MASTER_KEY=fake PGPASSWORD=fake run", "LITELLM_MASTER_KEY=<redacted:secret> PGPASSWORD=<redacted:secret> run"),
+    ("app -token=fake --clientSecret fake go", "app -token=<redacted:secret> --clientSecret <redacted:secret> go"),
+    (r'''sh -c "curl -d '{\"password\": \"two words\", \"a\": 1}'"''', r'''sh -c "curl -d '{\"password\": <redacted:secret> \"a\": 1}'"'''),
+    ("docker login -p 'fake;pw' nvcr.io", "docker login -p <redacted:secret> nvcr.io"),
+    ("docker --config /d login -p fake nvcr.io", "docker --config /d login -p <redacted:secret> nvcr.io"),
+    ("docker login -p <redacted:user>-tail nvcr.io", "docker login -p <redacted:secret> nvcr.io"),
+    ("curl -su admin:fake http://x", "curl -su <redacted:secret> http://x"),
+    ("redis://:p@fake@db:6379/0", "redis://<redacted:credentials>@db:6379/0"),
+    ("curl -v 192.168.1.5", "curl -v <redacted:private_ip>"),
+    ("scan 192.168.1.10-192.168.1.20", "scan <redacted:private_ip>-<redacted:private_ip>"),
+    ("curl http://sparkbox/v1/models", "curl http://<redacted:host>/v1/models"),
+    ("docker run -v/home/other:/x img", "docker run -v<redacted:home>:/x img"),
+    ("enxa1b2c3d4e5f6: link up", "enx<redacted:mac>: link up"),
+    ("[1.0] usb 1-1: SerialNumber: FAKE123", "[1.0] usb 1-1: SerialNumber: <redacted:hardware_id>"),
+])
+def test_closes_known_leaks(text: str, expected: str) -> None:
+    assert redact_text(text, identifiers=IDS) == expected
+    assert redact_text(expected, identifiers=IDS) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "docker run -v /etc/passwd:/etc/passwd:ro img", "cat: /etc/passwd: Permission denied",
+    "disk sk-hynix-pc801-nvme-ssd-1tb-gen4", "loading token /usr/share/huggingface/token",
+    "docker pull sparkbox/vllm:latest", "docker run -itu 1000:1000 -p 8000:8000 img", "java -Xrunjdwp:transport=dt",
+    "usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3", "enp1s0f0np0 enP7s7",
+])
+def test_leak_fixes_keep_ordinary_text(text: str) -> None:
+    assert redact_text(text, identifiers=IDS) == text
+
+
+def test_sudo_caller_name_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUDO_USER", "zerocool")
+    assert redact_text("ssh zerocool@box") == "ssh <redacted:user>@box"
+
+
+@pytest.mark.parametrize("text", [
+    "token=[" + "'a' " * 5_000 + "x", "token=[" + "'a'," * 5_000 + "x", "docker " + "--config d " * 3_000 + "x",
+    "vllm --api-key <redacted:secret>" + " a" * 10_000, '\\"token\\": \\"' + "a\\" * 5_000,
+])
+def test_crafted_text_does_not_stall_redaction(text: str) -> None:
+    code = "from spark_doctor.privacy import redact_text; import sys; redact_text(sys.stdin.read())"
+    subprocess.run([sys.executable, "-c", code], input=text, text=True, capture_output=True, timeout=10, check=True)
+
+
 @pytest.mark.parametrize("token", [
     "ghp_" + "A1b2" * 9, "gho_" + "A1b2" * 9, "ghu_" + "A1b2" * 9, "ghs_" + "A1b2" * 9, "ghr_" + "A1b2" * 9,
     "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789",
