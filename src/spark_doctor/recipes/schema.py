@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -39,7 +37,3 @@ class Recipe(RecipeModel):
     runtime: Runtime = Field(default_factory=Runtime)
     expectations: Expectations = Field(default_factory=Expectations)
     notes: list[str] = Field(default_factory=list)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Recipe":
-        return cls.model_validate(data)

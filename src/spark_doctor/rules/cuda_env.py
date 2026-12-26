@@ -7,21 +7,10 @@ from ..models import Finding, ScanReport
 from .engine import Rule
 
 # GB10 is compute capability 12.1 (SM_121a) and ships with CUDA 13.
-# Most pip ML packages still publish cu12.x wheels, which fail on this box —
-# the single most reported DGX Spark software issue.
-
-_CU13_TORCH_FIX = [
-    "Install a CUDA 13 torch wheel: pip install torch --index-url https://download.pytorch.org/whl/cu130",
-    "Or use an NVIDIA NGC container (nvcr.io/nvidia/pytorch) where torch is prebuilt for GB10.",
-]
-
-
-def _cuda_env(report: ScanReport) -> dict[str, Any]:
-    return report.cuda_env if isinstance(report.cuda_env, dict) else {}
 
 
 def _python_info(report: ScanReport) -> dict[str, Any]:
-    py = _cuda_env(report).get("python")
+    py = report.cuda_env.get("python")
     return py if isinstance(py, dict) else {}
 
 
@@ -29,24 +18,12 @@ def _is_gb10(report: ScanReport) -> bool:
     name = str(report.gpu.get("name", ""))
     if "GB10" in name:
         return True
-    gpus = report.gpu.get("gpus")
-    if isinstance(gpus, list):
-        return any("GB10" in str(g.get("name", "")) for g in gpus if isinstance(g, dict))
-    return False
+    return any("GB10" in str(g.get("name", "")) for g in report.gpu.get("gpus") or [])
 
 
-def _major(version: str | None) -> int | None:
-    if not version:
-        return None
+def _version_part(version: str | None, index: int) -> int | None:
     try:
-        return int(str(version).split(".")[0])
-    except ValueError:
-        return None
-
-
-def _minor(version: str | None) -> int | None:
-    try:
-        return int(str(version).split(".")[1])
+        return int(str(version).split(".")[index])
     except (IndexError, ValueError):
         return None
 
@@ -58,11 +35,6 @@ _GB10_COMPATIBLE_ARCH = re.compile(r"sm_120|sm_121a?|compute_121a?")
 
 def _has_gb10_kernels(arch_list: list[Any]) -> bool:
     return any(_GB10_COMPATIBLE_ARCH.fullmatch(str(a)) for a in arch_list)
-
-
-def _needs_cuda13(report: ScanReport) -> bool:
-    # Spark-only checks: a CUDA 13 driver on another GPU runs CUDA 12 builds fine.
-    return _is_gb10(report)
 
 
 def _eval_torch_cpu_only(report: ScanReport) -> list[Finding]:
@@ -78,7 +50,7 @@ def _eval_torch_cpu_only(report: ScanReport) -> list[Finding]:
     if py.get("torch_cuda_available") is not False:
         return []
 
-    executable = py.get("executable") or _cuda_env(report).get("python_executable")
+    executable = py.get("executable") or report.cuda_env.get("python_executable")
     evidence = [
         f"torch {version} imported successfully and is tagged as a CPU-only build",
         "torch.version.cuda is None; torch.cuda.is_available() is False",
@@ -116,21 +88,24 @@ def _eval_torch_cu12(report: ScanReport) -> list[Finding]:
     if not py.get("torch_import_ok"):
         return []
     torch_cuda = py.get("torch_cuda_version")
-    if _major(torch_cuda) != 12 or not _needs_cuda13(report):
+    # Spark-only checks: a CUDA 13 driver on another GPU runs CUDA 12 builds fine.
+    if _version_part(torch_cuda, 0) != 12 or not _is_gb10(report):
         return []
     # On real GB10 hardware a cu128 wheel (sm_120 kernels) runs; a cu126 wheel reports
     # cuda.is_available() True but every kernel fails with "no kernel image is available".
+    # compute_* entries are PTX, which the driver compiles for the GPU at load time, so those
+    # builds are left to the milder arch-list warning.
     arch_list = py.get("torch_arch_list")
     if isinstance(arch_list, list) and arch_list:
-        if _has_gb10_kernels(arch_list):
+        if _has_gb10_kernels(arch_list) or any(str(a).startswith("compute_") for a in arch_list):
             return []
-    elif (_minor(torch_cuda) or 0) >= 8:
+    elif (_version_part(torch_cuda, 1) or 0) >= 8:
         return []
 
     evidence = [f"torch {py.get('torch_version', '?')} built for CUDA {torch_cuda}"]
     if isinstance(arch_list, list) and arch_list:
         evidence.append(f"arch list: {', '.join(str(a) for a in arch_list)} (none run on GB10's sm_121)")
-    driver_cuda = _cuda_env(report).get("driver_cuda_version")
+    driver_cuda = report.cuda_env.get("driver_cuda_version")
     if driver_cuda:
         evidence.append(f"driver reports CUDA {driver_cuda}")
     evidence.append("GPU is GB10 (compute capability 12.1)")
@@ -149,7 +124,10 @@ def _eval_torch_cu12(report: ScanReport) -> list[Finding]:
                 "DGX Spark's GB10 can run. torch.cuda.is_available() may still return True, but "
                 "GPU operations fail with 'no kernel image is available for execution on the device'."
             ),
-            recommended_actions=_CU13_TORCH_FIX,
+            recommended_actions=[
+                "Install a CUDA 13 torch wheel: pip install torch --index-url https://download.pytorch.org/whl/cu130",
+                "Or use an NVIDIA NGC container (nvcr.io/nvidia/pytorch) where torch is prebuilt for GB10.",
+            ],
             source_note=(
                 "Checked on GB10: a cu126 wheel (sm_90 max) fails every kernel; cu128 (sm_120) "
                 "and cu130 wheels run."
@@ -167,7 +145,7 @@ def _eval_libcudart_import_failure(report: ScanReport) -> list[Finding]:
         return []
 
     evidence = [f"torch import failed: {err[:200]}"]
-    sonames = _cuda_env(report).get("libcudart_sonames")
+    sonames = report.cuda_env.get("libcudart_sonames")
     if isinstance(sonames, list):
         evidence.append(
             f"libcudart on system: {', '.join(sonames) if sonames else 'none found via ldconfig'}"
@@ -230,9 +208,9 @@ def _eval_sm121_arch_missing(report: ScanReport) -> list[Finding]:
 
 
 def _eval_nvcc_driver_mismatch(report: ScanReport) -> list[Finding]:
-    env = _cuda_env(report)
-    nvcc_major = _major(env.get("nvcc_release"))
-    if nvcc_major is None or nvcc_major >= 13 or not _needs_cuda13(report):
+    env = report.cuda_env
+    nvcc_major = _version_part(env.get("nvcc_release"), 0)
+    if nvcc_major is None or nvcc_major >= 13 or not _is_gb10(report):
         return []
 
     evidence = [f"nvcc release {env.get('nvcc_release')}"]
@@ -262,8 +240,6 @@ def _eval_nvcc_driver_mismatch(report: ScanReport) -> list[Finding]:
 
 
 def _evaluate(report: ScanReport) -> list[Finding]:
-    if not _cuda_env(report):
-        return []
     findings: list[Finding] = []
     cu12 = _eval_torch_cu12(report)
     findings.extend(cu12)
@@ -277,12 +253,10 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_cuda_env_mismatch = Rule(
     id="cuda.env_mismatch",
-    title="CUDA 13 / SM_121 environment mismatches",
     fn=_evaluate,
 )
 
 rule_torch_cpu_only = Rule(
     id="cuda.torch_cpu_only",
-    title="CPU-only PyTorch in the selected Python environment",
     fn=_eval_torch_cpu_only,
 )

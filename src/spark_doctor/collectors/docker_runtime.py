@@ -45,7 +45,7 @@ def _local_endpoint(status: CollectorStatus) -> tuple[str | None, dict[str, str]
             env=env,
         )
         if not metadata.ok:
-            status.errors.append(f"docker context inspect: {metadata.error}: {metadata.stderr.strip()[:200]}")
+            status.errors.append(metadata.failure("docker context inspect"))
             return None, env
         try:
             endpoint = json.loads(metadata.stdout)
@@ -59,7 +59,6 @@ def _local_endpoint(status: CollectorStatus) -> tuple[str | None, dict[str, str]
         parsed = urlsplit(endpoint)
         if (
             not endpoint.startswith("unix:///") or any(ord(c) < 32 for c in endpoint)
-            or parsed.scheme != "unix" or parsed.netloc or not parsed.path.startswith("/")
             or parsed.path == "/" or parsed.query or parsed.fragment
         ):
             raise ValueError("not a local Unix socket")
@@ -84,10 +83,10 @@ def _cdi_specs_present() -> bool:
         try:
             with os.scandir(d) as entries:
                 # is_file() excludes FIFOs and device nodes, whose reads could block.
-                specs = sorted(
+                specs = [
                     e.path for e in entries
                     if e.name.lower().endswith(CDI_SPEC_SUFFIXES) and e.is_file()
-                )
+                ]
         except OSError:
             continue
         if any(_is_nvidia_cdi_spec(p) for p in specs):
@@ -150,7 +149,6 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
 
     # Missing Docker is itself the diagnosis (runtime rule reads docker_installed), not a collector failure.
     if not out["docker_installed"]:
-        _finalize_gpu_readiness(out)
         return out, status
 
     endpoint, env = _local_endpoint(status)
@@ -192,10 +190,10 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
         except ValueError:
             status.errors.append("docker info: unparseable output or missing runtimes")
     else:
-        status.errors.append(f"docker info: {info.error}: {info.stderr.strip()[:200]}")
+        status.errors.append(info.failure("docker info"))
 
     ps = run([*command, "ps", "--format", "{{json .}}"], timeout=5, env=env)
-    if ps.ok and ps.stdout.strip():
+    if ps.ok:
         containers: list[dict[str, Any]] = []
         for line in ps.stdout.strip().splitlines():
             try:
@@ -205,13 +203,10 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
                 containers.append(container)
             except ValueError:
                 status.errors.append("docker ps: unparseable container row")
-                continue
         out["containers"] = containers
 
         for c in containers:
-            cid = c.get("ID")
-            if not cid:
-                continue
+            cid = c["ID"]
             inspect = run(
                 [*command, "inspect", "--format", "{{json .HostConfig.DeviceRequests}}", cid],
                 timeout=5,
@@ -230,12 +225,11 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
                 if requests:
                     out["gpu_container_running"] = True
             else:
-                status.errors.append(f"docker inspect {cid}: {inspect.error}: {inspect.stderr.strip()[:200]}")
-    elif not ps.ok:
-        status.errors.append(f"docker ps: {ps.error}: {ps.stderr.strip()[:200]}")
+                status.errors.append(inspect.failure(f"docker inspect {cid}"))
+    else:
+        status.errors.append(ps.failure("docker ps"))
 
     _finalize_gpu_readiness(out)
 
-    if status.errors and not out["daemon_reachable"]:
-        status.ok = False
+    status.ok = out["daemon_reachable"]
     return out, status

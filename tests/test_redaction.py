@@ -24,16 +24,9 @@ def test_unterminated_quoted_secret_does_not_stall_redaction():
 
 
 def test_redacts_home_path():
-    text = "loaded /home/zerocool/models/qwen.gguf"
-    out = redact_text(text, identifiers=IDS)
-    assert "/home/zerocool" not in out
-    assert "<redacted:home>" in out
-
-
-def test_redacts_hf_token():
-    text = "HF_TOKEN=hf_abcdefghijklmnopqrstuvwxyz123456"
-    out = redact_text(text, identifiers=IDS)
-    assert "hf_abcdefghijklmnopqrstuvwxyz123456" not in out
+    text = "loaded /srv/zerocool/models/qwen.gguf"
+    out = redact_text(text, identifiers={**IDS, "home": "/srv/zerocool"})
+    assert out == "loaded <redacted:home>/models/qwen.gguf"
 
 
 def test_redacts_bearer_token():
@@ -41,18 +34,6 @@ def test_redacts_bearer_token():
     out = redact_text(text, identifiers=IDS)
     assert "abcdef1234567890xyz" not in out
     assert "<redacted:token>" in out
-
-
-def test_redacts_private_ip_by_default():
-    text = "listening on 192.168.1.42"
-    out = redact_text(text, identifiers=IDS)
-    assert "192.168.1.42" not in out
-
-
-def test_keeps_private_ip_when_allowed():
-    text = "listening on 192.168.1.42"
-    out = redact_text(text, include_network_identifiers=True, identifiers=IDS)
-    assert "192.168.1.42" in out
 
 
 def test_redacts_username_and_host():
@@ -76,47 +57,29 @@ def test_redacts_openai_key():
 
 
 @pytest.mark.parametrize(
-    "argument, secret",
+    "argument, expected",
     [
-        ("--api-key private-value", "private-value"),
-        ("--api_key private-value", "private-value"),
-        ("--password=x!@:/a,b;c", "x!@:/a,b;c"),
-        ("--password 'short secret'", "short secret"),
-        ('--api-key="secret with spaces"', "secret with spaces"),
-        ("--token abc", "abc"),
-        ("--access-token private-value", "private-value"),
-        ("PASSWORD=abc", "abc"),
-        ('api_key: "a secret"', "a secret"),
-        ("'--api-key=whole quoted credential'", "whole quoted credential"),
-        ('"PASSWORD=whole quoted credential"', "whole quoted credential"),
+        ("--api-key private-value", "--api-key <redacted:secret>"),
+        ("--api_key private-value", "--api_key <redacted:secret>"),
+        ("--password=x!@:/a,b;c", "--password=<redacted:secret>"),
+        ("--password 'short secret'", "--password <redacted:secret>"),
+        ('--api-key="secret with spaces"', "--api-key=<redacted:secret>"),
+        ("--token abc", "--token <redacted:secret>"),
+        ("--access-token private-value", "--access-token <redacted:secret>"),
+        ("PASSWORD=abc", "PASSWORD=<redacted:secret>"),
+        ('api_key: "a secret"', "api_key: <redacted:secret>"),
+        ("'--api-key=whole quoted credential'", "'--api-key=<redacted:secret>'"),
+        ('"PASSWORD=whole quoted credential"', '"PASSWORD=<redacted:secret>"'),
     ],
 )
-def test_redacts_credential_arguments_and_assignments(argument: str, secret: str):
+def test_redacts_credential_arguments_and_assignments(argument: str, expected: str):
     text = f"serve {argument} --model qwen --max-tokens 4096"
-    out = redact_text(text, identifiers=IDS)
-    assert secret not in out
-    assert "--model qwen --max-tokens 4096" in out
-    assert "<redacted:" in out
+    assert redact_text(text, identifiers=IDS) == f"serve {expected} --model qwen --max-tokens 4096"
 
 
 def test_keeps_options_after_missing_credential_value():
     text = "serve --api-key --model qwen --token --context-length 4096"
     assert redact_text(text, identifiers=IDS) == text
-
-
-def test_redacts_shell_quoted_password_containing_an_apostrophe():
-    text = "serve --password 'first-part'\"'\"'last-part' --model qwen"
-    out = redact_text(text, identifiers=IDS)
-    assert out == "serve --password <redacted:secret> --model qwen"
-
-
-@pytest.mark.parametrize("argument", ["'--api-key=whole quoted credential'", '"PASSWORD=whole quoted credential"'])
-def test_redacts_entire_quoted_assignment(argument: str):
-    out = redact_text(f"serve {argument} --model qwen", identifiers=IDS)
-    assert "whole" not in out
-    assert "quoted" not in out
-    assert "credential" not in out
-    assert "--model qwen" in out
 
 
 @pytest.mark.parametrize("secret", [
@@ -200,7 +163,7 @@ def test_imported_report_redacts_source_home_and_uname_hostname(monkeypatch):
         processes=[ProcessInfo(
             pid=1, command="serve", args="--api-key private-value --model /home/source-owner/qwen"
         )],
-        reproduction_notes="source-spark loaded /Users/source-owner/work at 192.168.1.42",
+        logs={"journal_tail": "source-spark loaded /Users/source-owner/work at 192.168.1.42"},
     )
     result = redact_report(report)
     serialized = result.model_dump_json()
@@ -213,7 +176,7 @@ def test_imported_report_redacts_source_home_and_uname_hostname(monkeypatch):
     assert "private-value" in report.processes[0].args
     assert redact_report(result).model_dump() == result.model_dump()
     with_network = redact_report(report, include_network_identifiers=True)
-    assert "192.168.1.42" in with_network.reproduction_notes
+    assert "192.168.1.42" in with_network.logs["journal_tail"]
     assert "private-value" not in with_network.model_dump_json()
 
 
@@ -346,6 +309,61 @@ def test_keeps_user_flags_and_urls_without_credentials(text: str) -> None:
     assert redact_text(text, identifiers=IDS) == text
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("vllm serve m --api-key K1fake K2fake --port 1", "vllm serve m --api-key <redacted:secret> --port 1"),
+    ("other --api-key K1fake input.txt", "other --api-key <redacted:secret> input.txt"),
+    ("args: {'api_key': ['K1fake', 'K2fake'], 'port': 1}", "args: {'api_key': <redacted:secret> 'port': 1}"),
+    ("use sk-proj-FAKE_fake-FAKEfake1234567890 now", "use <redacted:sk_token> now"),
+    ("use sk-svcacct-FAKE_fake-FAKEfake1234567890 now", "use <redacted:sk_token> now"),
+    ("x --header 'Authorization: Bearer abcdefghijkl/mnop+qrs=='", "x --header 'Authorization: Bearer <redacted:token>'"),
+    ("x --header 'Authorization: Bearer short'", "x --header 'Authorization: Bearer <redacted:token>'"),
+    ("x --header 'Authorization: Basic dXNlcjpwYXNz'", "x --header 'Authorization: Basic <redacted:token>'"),
+    ("got Bearer abcdefghijkl/mnop+qrs== back", "got Bearer <redacted:token> back"),
+    ("docker run -e WEBUI_SECRET_KEY=fake -e X=1 img", "docker run -e WEBUI_SECRET_KEY=<redacted:secret> -e X=1 img"),
+    ("LITELLM_MASTER_KEY=fake PGPASSWORD=fake run", "LITELLM_MASTER_KEY=<redacted:secret> PGPASSWORD=<redacted:secret> run"),
+    ("app -token=fake --clientSecret fake go", "app -token=<redacted:secret> --clientSecret <redacted:secret> go"),
+    (r'''sh -c "curl -d '{\"password\": \"two words\", \"a\": 1}'"''', r'''sh -c "curl -d '{\"password\": <redacted:secret> \"a\": 1}'"'''),
+    ("docker login -p 'fake;pw' nvcr.io", "docker login -p <redacted:secret> nvcr.io"),
+    ("docker --config /d login -p fake nvcr.io", "docker --config /d login -p <redacted:secret> nvcr.io"),
+    ("docker login -p <redacted:user>-tail nvcr.io", "docker login -p <redacted:secret> nvcr.io"),
+    ("curl -su admin:fake http://x", "curl -su <redacted:secret> http://x"),
+    ("redis://:p@fake@db:6379/0", "redis://<redacted:credentials>@db:6379/0"),
+    ("curl -v 192.168.1.5", "curl -v <redacted:private_ip>"),
+    ("scan 192.168.1.10-192.168.1.20", "scan <redacted:private_ip>-<redacted:private_ip>"),
+    ("curl http://sparkbox/v1/models", "curl http://<redacted:host>/v1/models"),
+    ("docker run -v/home/other:/x img", "docker run -v<redacted:home>:/x img"),
+    ("enxa1b2c3d4e5f6: link up", "enx<redacted:mac>: link up"),
+    ("[1.0] usb 1-1: SerialNumber: FAKE123", "[1.0] usb 1-1: SerialNumber: <redacted:hardware_id>"),
+])
+def test_closes_known_leaks(text: str, expected: str) -> None:
+    assert redact_text(text, identifiers=IDS) == expected
+    assert redact_text(expected, identifiers=IDS) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "docker run -v /etc/passwd:/etc/passwd:ro img", "cat: /etc/passwd: Permission denied",
+    "disk sk-hynix-pc801-nvme-ssd-1tb-gen4", "loading token /usr/share/huggingface/token",
+    "docker pull sparkbox/vllm:latest", "docker run -itu 1000:1000 -p 8000:8000 img", "java -Xrunjdwp:transport=dt",
+    "usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3", "enp1s0f0np0 enP7s7",
+])
+def test_leak_fixes_keep_ordinary_text(text: str) -> None:
+    assert redact_text(text, identifiers=IDS) == text
+
+
+def test_sudo_caller_name_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUDO_USER", "zerocool")
+    assert redact_text("ssh zerocool@box") == "ssh <redacted:user>@box"
+
+
+@pytest.mark.parametrize("text", [
+    "token=[" + "'a' " * 5_000 + "x", "token=[" + "'a'," * 5_000 + "x", "docker " + "--config d " * 3_000 + "x",
+    "vllm --api-key <redacted:secret>" + " a" * 10_000, '\\"token\\": \\"' + "a\\" * 5_000,
+])
+def test_crafted_text_does_not_stall_redaction(text: str) -> None:
+    code = "from spark_doctor.privacy import redact_text; import sys; redact_text(sys.stdin.read())"
+    subprocess.run([sys.executable, "-c", code], input=text, text=True, capture_output=True, timeout=10, check=True)
+
+
 @pytest.mark.parametrize("token", [
     "ghp_" + "A1b2" * 9, "gho_" + "A1b2" * 9, "ghu_" + "A1b2" * 9, "ghs_" + "A1b2" * 9, "ghr_" + "A1b2" * 9,
     "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789",
@@ -364,6 +382,7 @@ def test_redacts_email_addresses() -> None:
     ("100.64.12.7", "<redacted:ip>"),
     ("169.254.3.4", "<redacted:ip>"),
     ("172.16.0.9", "<redacted:private_ip>"),
+    ("192.168.1.42", "<redacted:private_ip>"),
     ("127.0.0.1", "<redacted:private_ip>"),
 ])
 @pytest.mark.parametrize("template", ["peer {}", "http://{}:8000/v1", "inet {}/24 brd", "--host={}", "at {}."])

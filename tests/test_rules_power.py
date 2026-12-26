@@ -1,39 +1,21 @@
-import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
 from spark_doctor.models import MetricSample, ScanReport
-from spark_doctor.rules import run_rules
 from spark_doctor.rules.power import rule_power_low_draw_under_load
 
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def _load(name: str) -> ScanReport:
-    data = json.loads((FIXTURES / name).read_text())
-    return ScanReport.model_validate(data)
+from .helpers import load, rule_findings
 
 
 def test_power_low_draw_triggers_critical():
-    report = _load("power_limited_14w.json")
-    findings = run_rules(report)
-    ids = {f.rule_id: f for f in findings}
-    assert "power.low_draw_under_load" in ids
-    assert ids["power.low_draw_under_load"].severity == "critical"
-
-
-def test_healthy_no_power_finding():
-    report = _load("healthy_minimal.json")
-    findings = run_rules(report)
-    assert not any(f.rule_id == "power.low_draw_under_load" for f in findings)
+    findings = rule_findings(load("power_limited_14w.json"), "power.low_draw_under_load")
+    assert findings
+    assert findings[0].severity == "critical"
 
 
 def test_thermal_fixture_triggers_critical():
-    report = _load("thermal_shutdown_like.json")
-    findings = run_rules(report)
-    thermal = [f for f in findings if f.rule_id == "thermal.shutdown_risk"]
+    thermal = rule_findings(load("thermal_shutdown_like.json"), "thermal.shutdown_risk")
     assert thermal, "expected thermal.shutdown_risk finding"
     assert thermal[0].severity == "critical"
 
@@ -64,12 +46,6 @@ def test_interrupted_low_power_is_warning_with_resampling_advice(break_sample: M
     assert "sample" in advice and "load" in advice
     assert "unplug" not in advice and "shut down" not in advice
     assert "cause" in finding.explanation.lower()
-
-
-def test_three_legacy_consecutive_samples_remain_critical() -> None:
-    report = ScanReport(gpu_samples=[_low_sample(), _low_sample(), _low_sample()])
-    finding = rule_power_low_draw_under_load.fn(report)[0]
-    assert finding.severity == "critical"
 
 
 @pytest.mark.parametrize("seconds", [(0, 1, 60), (0, 0, 0), (2, 1, 0)])

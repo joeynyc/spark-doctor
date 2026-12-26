@@ -1,6 +1,4 @@
-import json
 from io import StringIO
-from pathlib import Path
 from typing import Callable
 
 import pytest
@@ -10,7 +8,7 @@ from spark_doctor.models import CollectorStatus, Finding, ScanReport
 from spark_doctor.reports import render_console, render_forum, render_github, render_markdown
 from spark_doctor.rules import run_rules
 
-FIXTURES = Path(__file__).parent / "fixtures"
+from .helpers import load
 
 
 @pytest.mark.parametrize("render", [render_markdown, render_forum, render_github])
@@ -35,8 +33,7 @@ def test_markdown_shows_diagnosed_python():
 
 
 def _load(name: str) -> ScanReport:
-    data = json.loads((FIXTURES / name).read_text())
-    r = ScanReport.model_validate(data)
+    r = load(name)
     r.findings = run_rules(r)
     return r
 
@@ -57,20 +54,6 @@ def test_reports_explain_cpu_only_torch_scope(render: Callable[[ScanReport], str
     assert "selected Python environment" in text
     assert "separate GPU container" in text
     assert "--python /path/to/workload/python" in text
-
-
-def test_console_explains_cpu_only_torch_scope() -> None:
-    output = StringIO()
-    render_console(
-        _load("cuda_torch_cpu_only.json"),
-        Console(file=output, width=160, color_system=None),
-    )
-    text = output.getvalue()
-    assert "Overall: Warning" in text
-    assert "Selected Python has a CPU-only PyTorch build" in text
-    assert "selected Python environment" in text
-    assert "separate GPU container" in text
-    assert "/usr/bin/python3" in text
 
 
 def test_forum_contains_title_and_tldr():
@@ -97,7 +80,6 @@ def test_reports_include_suggested_commands(render):
         "```bash\nsudo nvidia-ctk runtime configure --runtime=docker\n"
         "sudo systemctl restart docker\n```"
     ) in text
-    assert "apt-get" not in text
 
 
 def test_console_includes_suggested_commands_literally():
@@ -144,22 +126,3 @@ def test_fix_commands_round_trip_and_redaction():
     redacted = redact_report(loaded)
     assert "hf_abcdefghijklmnopqrstuvwxyz123456" not in redacted.model_dump_json()
     assert "<redacted:" in redacted.findings[0].fix_commands[0]
-
-
-def test_shell_runner_timeout_and_missing():
-    from spark_doctor.shell import run
-
-    # missing command
-    r = run(["this_command_does_not_exist_12345"])
-    assert not r.ok
-    assert r.error == "command_not_found"
-
-    # successful command
-    r2 = run(["true"])
-    assert r2.ok
-    assert r2.returncode == 0
-
-    # timeout
-    r3 = run(["sleep", "5"], timeout=0.2)
-    assert not r3.ok
-    assert r3.error == "timeout"

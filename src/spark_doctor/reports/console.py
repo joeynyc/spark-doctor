@@ -7,7 +7,6 @@ from rich.text import Text
 from ..models import ScanReport
 
 SEVERITY_COLOR = {"info": "cyan", "warning": "yellow", "critical": "red"}
-SEVERITY_LABEL = {"info": "[info]", "warning": "[warning]", "critical": "[critical]"}
 
 
 def overall_status(report: ScanReport) -> str:
@@ -23,8 +22,7 @@ def overall_status(report: ScanReport) -> str:
     return "OK"
 
 
-def render_console(report: ScanReport, console: Console | None = None) -> None:
-    console = console or Console()
+def render_console(report: ScanReport, console: Console) -> None:
     status = overall_status(report)
     color = {"OK": "green", "Info": "cyan", "Warning": "yellow", "Critical": "red", "Incomplete": "yellow"}[status.split()[0]]
     console.print()
@@ -41,7 +39,7 @@ def render_console(report: ScanReport, console: Console | None = None) -> None:
         elif python_info.get("torch_import_ok") is False:
             console.print("PyTorch could not be imported in this environment; its CUDA compatibility was not assessed.")
 
-    peak = (report.gpu or {}).get("peak") if isinstance(report.gpu, dict) else None
+    peak = report.gpu.get("peak")
     if peak:
         util = peak.get("gpu_utilization_percent")
         pwr = peak.get("gpu_power_draw_watts")
@@ -62,10 +60,8 @@ def render_console(report: ScanReport, console: Console | None = None) -> None:
     else:
         console.print("\n[bold]Findings:[/]")
         for i, f in enumerate(report.findings, start=1):
-            c = SEVERITY_COLOR.get(f.severity, "white")
-            label = SEVERITY_LABEL.get(f.severity, f"[{f.severity}]")
             heading = Text(f"\n{i}. {f.title}", style="bold")
-            heading.append(f"  {label}", style=c)
+            heading.append(f"  [{f.severity}]", style=SEVERITY_COLOR[f.severity])
             heading.append(f"  ({f.rule_id})", style="not bold")
             console.print(heading)
             if f.evidence:

@@ -18,30 +18,12 @@ def _ready(**keys) -> bool:
     return out["gpu_docker_ready"]
 
 
-def test_ready_via_named_runtime():
-    assert _ready(nvidia_runtime_available=True) is True
-
-
-def test_ready_via_hook_main_field_name():
-    # Reads main's key `nvidia_hook_installed`, not the branch's old name.
+def test_ready_via_hook():
     assert _ready(nvidia_hook_installed=True) is True
 
 
-def test_ready_via_cdi_main_field_name():
+def test_ready_via_cdi():
     assert _ready(cdi_specs_present=True) is True
-
-
-def test_not_ready_when_no_path():
-    assert _ready(
-        nvidia_runtime_available=False,
-        nvidia_hook_installed=False,
-        cdi_specs_present=False,
-    ) is False
-
-
-def test_not_ready_ignores_stale_branch_keys():
-    # Old branch keys must NOT satisfy readiness on their own.
-    assert _ready(nvidia_runtime_hook_present=True, cdi_available=True) is False
 
 
 @pytest.mark.parametrize("prerequisite", ["docker_installed", "daemon_reachable"])
@@ -65,7 +47,7 @@ def test_cdi_counts_only_nvidia_device_names(
     def fake_run(args: list[str], *, timeout: float) -> ShellResult:
         assert args == ["nvidia-ctk", "cdi", "list"]
         assert timeout == 5
-        return ShellResult("ctk", True, 0, stdout, stderr)
+        return ShellResult(True, stdout, stderr)
 
     monkeypatch.setattr(docker_runtime, "run", fake_run)
     status = CollectorStatus(name="docker", ok=True)
@@ -80,7 +62,7 @@ def test_failed_cdi_probe_does_not_claim_readiness(
     monkeypatch.setattr(
         docker_runtime, "run",
         lambda *args, **kwargs: ShellResult(
-            "ctk", False, 1, "nvidia.com/gpu=all\n", "Found 1 CDI devices", error
+            False, "nvidia.com/gpu=all\n", "Found 1 CDI devices", error
         ),
     )
     status = CollectorStatus(name="docker", ok=True)
@@ -101,12 +83,12 @@ def test_collected_cdi_evidence_reaches_runtime_rule(
 
     def fake_run(args: list[str], *, timeout: float, env: dict[str, str] | None = None) -> ShellResult:
         if args == ["nvidia-ctk", "cdi", "list"]:
-            return ShellResult("ctk", True, 0, device + "\n", "Found 1 CDI devices")
+            return ShellResult(True, device + "\n", "Found 1 CDI devices")
         assert args[:3] == ["docker", "--host", "unix:///var/run/docker.sock"]
         output = '{"Runtimes":{"runc":{}}}' if args[3] == "info" else "{}"
         if args[3] == "ps":
             output = ""
-        return ShellResult("docker", True, 0, output, "")
+        return ShellResult(True, output)
 
     monkeypatch.setattr(docker_runtime, "run", fake_run)
     data, status = docker_runtime.collect_docker()

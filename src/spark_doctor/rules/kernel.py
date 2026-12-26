@@ -8,9 +8,20 @@ from ..log_evidence import OOM_KILL, XID, Signal
 from ..models import Finding, ScanReport
 from .engine import Rule
 
-# Xids NVIDIA documents as driver, firmware or hardware faults. The rest (13, 31, 43, 45, ...)
-# are usually raised by an application bug or its teardown, so they warrant less alarm.
-_HARDWARE_XIDS = {48, 61, 62, 63, 64, 74, 79, 92, 94, 95, 119, 120}
+# Xids NVIDIA documents as driver, firmware or hardware faults; codes from 110 up follow the reset
+# and support actions its Xid catalog lists for GB-x00, the closest column to GB10. The rest
+# (13, 31, 43, 45, ...) are usually raised by an application bug or its teardown.
+_HARDWARE_XIDS = {
+    48, 61, 62, 63, 64, 74, 79, 92, 94, 95, 110, 119, 120, 140, 143, 156, 158, 160, 161,
+    167, 169, 171, 173, 175, 179, 181, 184, 186, 187,
+}
+# Xid 154 names the recovery the GPU now needs: "... changed from 0x0 (None) to 0x1 (GPU Reset Required)".
+_XID_154_RECOVERY = re.compile(r"\bto 0x[0-9a-f]+ \([^)]*\b(?:reset|reboot)\b", re.IGNORECASE)
+
+
+def _is_hardware_xid(match: re.Match[str]) -> bool:
+    code = int(match.group("code"))
+    return code in _HARDWARE_XIDS or (code == 154 and _XID_154_RECOVERY.search(match.group("rest")) is not None)
 
 
 def _log_matches(report: ScanReport, signal: Signal, pattern: re.Pattern[str]) -> Iterator[re.Match[str]]:
@@ -81,16 +92,16 @@ def _evaluate_xid(report: ScanReport) -> list[Finding]:
         return log_evidence.carried_over(report, "gpu.xid_error")
 
     codes = sorted({int(m.group("code")) for m in events})
-    hardware = [c for c in codes if c in _HARDWARE_XIDS]
+    hardware = sorted({int(m.group("code")) for m in events if _is_hardware_xid(m)})
     evidence = [f"Xid {m.group('code')}{m.group('rest').rstrip()[:160]}" for m in events[:5]]
     if len(events) > 5:
         evidence.append(f"{len(events) - 5} more Xid event(s) since boot")
 
     if hardware:
         explanation = (
-            f"The NVIDIA driver reported Xid {', '.join(map(str, hardware))}, which NVIDIA "
-            "documents as a driver, firmware or hardware-level GPU fault rather than an "
-            "application bug. GPU work may fail until the system is restarted."
+            f"The NVIDIA driver reported Xid {', '.join(map(str, hardware))}, which points to a "
+            "driver, firmware or hardware-level GPU fault, not just an application bug. "
+            "GPU work may fail until the system is restarted."
         )
         actions = [
             "Save your work and reboot the Spark.",
@@ -130,12 +141,10 @@ def _evaluate_xid(report: ScanReport) -> list[Finding]:
 
 rule_memory_oom_killer = Rule(
     id="memory.oom_killer",
-    title="Kernel OOM killer fired",
     fn=_evaluate_oom,
 )
 
 rule_gpu_xid_error = Rule(
     id="gpu.xid_error",
-    title="NVIDIA Xid error in kernel log",
     fn=_evaluate_xid,
 )

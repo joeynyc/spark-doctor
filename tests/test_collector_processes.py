@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from spark_doctor.collectors import processes
@@ -41,9 +42,17 @@ def test_proc_title_name_detected_without_cmdline() -> None:
     assert _detect_backend("VLLM::EngineCore", []) == "vllm"
 
 
-def test_collector_records_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_undecodable_process_text_can_still_be_saved(monkeypatch: pytest.MonkeyPatch) -> None:
     import psutil
 
+    info = {"pid": 1, "name": "bad\udcff", "cmdline": ["vllm", "arg\udce3"], "memory_info": None}
+    monkeypatch.setattr(psutil, "process_iter", lambda _, **kw: iter([SimpleNamespace(info=info)]))
+    data, _ = processes.collect_processes()
+    assert data[0].command == "bad?"
+    assert '"args":"vllm \'arg?\'"' in data[0].model_dump_json()
+
+
+def test_collector_records_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
     info = {
         "pid": 42, "ppid": 7, "name": "vllm", "cmdline": ["vllm", "serve", "x"],
         "memory_info": SimpleNamespace(rss=2048), "memory_percent": 1.0,

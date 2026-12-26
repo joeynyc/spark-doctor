@@ -103,12 +103,7 @@ def parse_nvcc_release(text: str) -> str | None:
 
 
 def parse_ldconfig_libcudart(text: str) -> list[str]:
-    sonames = {
-        m.group(0)
-        for line in text.splitlines()
-        if (m := re.search(r"libcudart\.so\.[0-9]+", line))
-    }
-    return sorted(sonames)
+    return sorted(set(re.findall(r"libcudart\.so\.[0-9]+", text)))
 
 
 def _resolve_executable(python_executable: str) -> str:
@@ -132,25 +127,18 @@ def _run_python_probes(
             if not isinstance(parsed, dict) or not isinstance(parsed.get("torch_import_ok"), bool):
                 raise ValueError("invalid python result")
             out["python"] = parsed
-            probe_errors = parsed.get("probe_errors", [])
-            if not isinstance(probe_errors, list) or not all(isinstance(error, str) for error in probe_errors):
-                status.errors.append("python probe: unparseable probe errors")
-            else:
-                status.errors.extend(f"python probe: {error[:200]}" for error in probe_errors)
+            status.errors.extend(f"python probe: {error[:200]}" for error in parsed.get("probe_errors", []))
             for name in ("torch_cuda_available_error", "torch_arch_list_error"):
                 if parsed.get(name):
                     status.errors.append(f"python probe {name}: {str(parsed[name])[:200]}")
-        except (ValueError, IndexError):
+        except ValueError:
             status.errors.append("python probe: unparseable output")
     elif probe.error == "command_not_found":
         status.errors.append(f"python probe: {python_executable} not found")
     else:
         status.errors.append(f"python probe: {probe.error or 'empty output'}")
 
-    # Isolated probe: importing flash-attn/bitsandbytes can segfault. Run it in a
-    # separate process so a crash here can't lose the torch info above. Only merge
-    # if the core probe produced a python section to attach to.
-    if isinstance(out.get("python"), dict):
+    if "python" in out:
         opt = run([executable, "-B", "-c", _OPTIONAL_PKG_PROBE], timeout=60, cwd=probe_dir)
         if opt.ok and opt.stdout.strip():
             try:
@@ -160,7 +148,7 @@ def _run_python_probes(
                 ):
                     raise ValueError("invalid optional-package result")
                 out["python"]["optional_gpu_packages"] = parsed["optional_gpu_packages"]
-            except (ValueError, IndexError):
+            except ValueError:
                 status.errors.append("optional-package probe: unparseable output")
         else:
             status.errors.append(f"optional-package probe: {opt.error or 'empty output'}")
@@ -184,13 +172,13 @@ def collect_cuda_env(python_executable: str = "python3") -> tuple[dict[str, Any]
         if out["nvcc_release"] is None:
             status.errors.append("nvcc: release missing from output")
     elif nvcc.error != "command_not_found":
-        status.errors.append(f"nvcc: {nvcc.error}: {nvcc.stderr.strip()[:200]}")
+        status.errors.append(nvcc.failure("nvcc"))
 
     ld = run(["ldconfig", "-p"], timeout=8)
     if ld.ok:
         out["libcudart_sonames"] = parse_ldconfig_libcudart(ld.stdout)
     else:
-        status.errors.append(f"ldconfig: {ld.error}: {ld.stderr.strip()[:200]}")
+        status.errors.append(ld.failure("ldconfig"))
 
     # The probe's sys.path[0] is its cwd, so the user's cwd could shadow platform/json/torch.
     try:
@@ -203,5 +191,5 @@ def collect_cuda_env(python_executable: str = "python3") -> tuple[dict[str, Any]
         finally:
             shutil.rmtree(probe_dir, ignore_errors=True)
 
-    status.ok = len(out) > 1 or not status.errors
+    status.ok = len(out) > 1
     return out, status

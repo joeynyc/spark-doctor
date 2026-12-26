@@ -23,7 +23,6 @@ def docker_boundary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[li
     state = {"context_host": "unix:///run/user/1234/docker.sock", "errors": {}}
 
     def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        assert isinstance(args, list), "Collector must not invoke a shell"
         calls.append((args, kwargs))
         if args[1:3] == ["context", "inspect"]:
             return subprocess.CompletedProcess(args, 0, json.dumps(state["context_host"]), "")

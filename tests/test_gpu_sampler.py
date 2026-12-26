@@ -17,13 +17,12 @@ def test_parse_dmon_extracts_rows():
     assert s.gpu_temperature_c == 40
     assert s.gpu_utilization_percent == 2
     assert s.gpu_clock_mhz == 2411
-    assert s.gpu_memory_clock_mhz == 2411
 
 
 def test_parse_dmon_handles_na_dash():
-    # mtemp is '-' in the sample; should not crash
-    samples = _parse_dmon(DMON_SAMPLE)
-    assert all(s.gpu_utilization_percent is not None for s in samples)
+    [sample] = _parse_dmon("# gpu pwr sm\n0 - 5\n")
+    assert sample.gpu_power_draw_watts is None
+    assert sample.gpu_utilization_percent == 5
 
 
 def test_peak_sample_picks_highest_util():

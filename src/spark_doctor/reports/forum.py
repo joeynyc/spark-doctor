@@ -32,7 +32,6 @@ def render_forum(report: ScanReport) -> str:
     )
     intro.append(f"**Overall: {status}**\n")
 
-    # Short TL;DR section
     tldr: list[str] = ["## TL;DR\n"]
     if not report.findings:
         summary = "Diagnosis is incomplete; some checks could not finish." if report.incomplete else "No issues detected by Spark Doctor."

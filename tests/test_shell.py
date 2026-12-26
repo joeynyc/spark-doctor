@@ -17,3 +17,11 @@ def test_timeout_preserves_partial_output() -> None:
     assert not result.ok
     assert "partial out é" in result.stdout
     assert "partial err" in result.stderr
+
+
+def test_missing_and_successful_commands() -> None:
+    missing = run(["this_command_does_not_exist_12345"])
+    assert not missing.ok
+    assert missing.error == "command_not_found"
+    done = run(["true"])
+    assert done.ok

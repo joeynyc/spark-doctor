@@ -34,7 +34,7 @@ def collect_firmware(use_sudo: bool = False) -> tuple[dict[str, Any], CollectorS
     if sb.ok:
         out["secure_boot"] = sb.stdout.strip()
     else:
-        status.errors.append(f"mokutil --sb-state: {sb.error}: {sb.stderr.strip()[:200]}")
+        status.errors.append(sb.failure("mokutil --sb-state"))
 
-    status.ok = bool(out) or not status.errors
+    status.ok = bool(out)
     return out, status

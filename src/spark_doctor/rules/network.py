@@ -5,22 +5,15 @@ from .engine import Rule
 
 
 def _eval_nic_link_speed(report: ScanReport) -> list[Finding]:
-    net = report.network if isinstance(report.network, dict) else {}
-    interfaces = net.get("interfaces")
-    if not isinstance(interfaces, list):
-        return []
-
     findings: list[Finding] = []
-    for iface in interfaces:
-        if not isinstance(iface, dict):
-            continue
+    for iface in report.network.get("interfaces") or []:
         if iface.get("operstate") != "up":
             continue
         speed = iface.get("speed_mbps")
         if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0 < speed < 1000:
             continue
 
-        name = str(iface.get("name", "?"))
+        name = iface.get("name", "?")
         driver = str(iface.get("driver") or "")
         realtek = any(x in driver.lower() for x in ("r8127", "r8125", "r8169"))
 
@@ -63,6 +56,5 @@ def _eval_nic_link_speed(report: ScanReport) -> list[Finding]:
 
 rule_network_nic_link_below_1g = Rule(
     id="network.nic_link_below_1g",
-    title="NIC link speed below 1 Gb/s",
     fn=_eval_nic_link_speed,
 )

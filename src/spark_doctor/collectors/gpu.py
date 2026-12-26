@@ -27,14 +27,10 @@ DMON_FIELD_MAP = {
     "gtemp": "gpu_temperature_c",
     "sm": "gpu_utilization_percent",
     "pclk": "gpu_clock_mhz",
-    "mclk": "gpu_memory_clock_mhz",
 }
 
 
 def _to_float(v: str) -> float | None:
-    v = v.strip()
-    if not v or v == "-" or v.lower().startswith("[n/a]") or v == "N/A":
-        return None
     try:
         value = float(v.split()[0])
         return value if math.isfinite(value) else None
@@ -42,15 +38,14 @@ def _to_float(v: str) -> float | None:
         return None
 
 
-def _query_once(errors: list[str] | None = None) -> list[dict[str, Any]]:
-    errors = errors if errors is not None else []
+def _query_once(errors: list[str]) -> list[dict[str, Any]]:
     fields = ",".join(QUERY_FIELDS)
     r = run(
         ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
         timeout=8,
     )
     if not r.ok:
-        errors.append(f"nvidia-smi CSV query: {r.error}: {r.stderr.strip()[:200]}")
+        errors.append(r.failure("nvidia-smi CSV query"))
         return []
     if not r.stdout.strip():
         errors.append("nvidia-smi CSV query: empty output")
@@ -76,7 +71,6 @@ def _parse_dmon(text: str) -> list[MetricSample]:
         if stripped.startswith("#"):
             cols = stripped.lstrip("#").split()
             # First header row lists field names; second row lists units.
-            # We want the row whose tokens look like field names (contains 'pwr' or 'sm').
             if any(c in cols for c in ("pwr", "sm", "gtemp")):
                 header = cols
             continue
@@ -107,7 +101,7 @@ def _sample_via_dmon(count: int, errors: list[str]) -> list[MetricSample]:
         timeout=count + 10,
     )
     if not r.ok:
-        errors.append(f"nvidia-smi dmon: {r.error}: {r.stderr.strip()[:200]}")
+        errors.append(r.failure("nvidia-smi dmon"))
     samples = _parse_dmon(r.stdout)
     if len(samples) != count:
         errors.append(f"nvidia-smi dmon: received {len(samples)} of {count} requested samples")
@@ -129,10 +123,10 @@ def _sample_via_csv(count: int, errors: list[str]) -> list[MetricSample]:
         samples.append(
             MetricSample(
                 timestamp=datetime.now(timezone.utc),
-                gpu_utilization_percent=_to_float(r.get("utilization.gpu", "")),
-                gpu_power_draw_watts=_to_float(r.get("power.draw", "")),
-                gpu_clock_mhz=_to_float(r.get("clocks.current.graphics", "")),
-                gpu_temperature_c=_to_float(r.get("temperature.gpu", "")),
+                gpu_utilization_percent=_to_float(r["utilization.gpu"]),
+                gpu_power_draw_watts=_to_float(r["power.draw"]),
+                gpu_clock_mhz=_to_float(r["clocks.current.graphics"]),
+                gpu_temperature_c=_to_float(r["temperature.gpu"]),
             )
         )
         if not _complete_sample(samples[-1]):
@@ -155,7 +149,7 @@ def peak_sample(samples: list[MetricSample]) -> MetricSample | None:
     return max(
         loaded,
         key=lambda s: (
-            s.gpu_utilization_percent or 0,
+            s.gpu_utilization_percent,
             s.gpu_power_draw_watts or 0,
         ),
     )
@@ -167,15 +161,11 @@ def collect_gpu(sample_seconds: int = 5) -> tuple[dict[str, Any], list[MetricSam
     samples: list[MetricSample] = []
 
     smi = run(["nvidia-smi"], timeout=8)
-    if smi.error == "command_not_found":
-        status.ok = False
-        status.errors.append("nvidia-smi not found")
-        out["available"] = False
-        return out, samples, status
-
     if not smi.ok:
         status.ok = False
-        status.errors.append(f"nvidia-smi failed: {smi.error}: {smi.stderr.strip()[:200]}")
+        status.errors.append(
+            "nvidia-smi not found" if smi.error == "command_not_found" else smi.failure("nvidia-smi failed")
+        )
         out["available"] = False
         return out, samples, status
 
@@ -185,16 +175,15 @@ def collect_gpu(sample_seconds: int = 5) -> tuple[dict[str, Any], list[MetricSam
         out["gpus"] = initial
         out["gpu_count"] = len(initial)
         first = initial[0]
-        out["driver_version"] = first.get("driver_version")
-        out["name"] = first.get("name")
+        out["driver_version"] = first["driver_version"]
+        out["name"] = first["name"]
 
-    sample_count = max(1, int(sample_seconds))
     dmon_errors: list[str] = []
-    samples = _sample_via_dmon(sample_count, dmon_errors)
+    samples = _sample_via_dmon(sample_seconds, dmon_errors)
     out["sampler"] = "dmon"
     if dmon_errors:
         csv_errors: list[str] = []
-        csv_samples = _sample_via_csv(sample_count, csv_errors)
+        csv_samples = _sample_via_csv(sample_seconds, csv_errors)
         if not csv_errors or sum(map(_complete_sample, csv_samples)) >= sum(map(_complete_sample, samples)):
             samples = csv_samples
             out["sampler"] = "csv"

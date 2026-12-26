@@ -9,10 +9,7 @@ from ..shell import read_text
 def _parse_meminfo(text: str) -> dict[str, int]:
     data: dict[str, int] = {}
     for line in text.splitlines():
-        if ":" not in line:
-            continue
         k, _, v = line.partition(":")
-        v = v.strip()
         parts = v.split()
         if not parts:
             continue
@@ -25,7 +22,7 @@ def _parse_meminfo(text: str) -> dict[str, int]:
     return data
 
 
-def _parse_psi(text: str, errors: list[str] | None = None) -> dict[str, dict[str, float]]:
+def _parse_psi(text: str, errors: list[str]) -> dict[str, dict[str, float]]:
     out: dict[str, dict[str, float]] = {}
     for line in text.splitlines():
         parts = line.split()
@@ -42,12 +39,17 @@ def _parse_psi(text: str, errors: list[str] | None = None) -> dict[str, dict[str
                         raise ValueError("invalid pressure value")
                     values[k] = value
                 except ValueError:
-                    if errors is not None:
-                        errors.append(f"PSI {scope}.{k}: invalid value")
-                    continue
+                    errors.append(f"PSI {scope}.{k}: invalid value")
         if values:
             out[scope] = values
     return out
+
+
+def _read_psi(path: str, errors: list[str]) -> dict[str, dict[str, float]]:
+    psi = _parse_psi(read_text(path) or "", errors)
+    if any("avg10" not in psi.get(scope, {}) for scope in ("some", "full")):
+        errors.append(f"missing or invalid:{path}")
+    return psi
 
 
 def collect_memory() -> tuple[MemorySnapshot, CollectorStatus]:
@@ -62,23 +64,13 @@ def collect_memory() -> tuple[MemorySnapshot, CollectorStatus]:
         snap.swap_total_kb = d.get("SwapTotal")
         snap.swap_free_kb = d.get("SwapFree")
         for field in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
-            if field not in d or d[field] < 0:
+            if field not in d:
                 status.errors.append(f"/proc/meminfo: missing or invalid {field}")
     else:
         status.errors.append("missing:/proc/meminfo")
 
-    psi_mem = read_text("/proc/pressure/memory")
-    if psi_mem:
-        snap.psi_memory = _parse_psi(psi_mem, status.errors)
-    if any("avg10" not in snap.psi_memory.get(scope, {}) for scope in ("some", "full")):
-        status.errors.append("missing or invalid:/proc/pressure/memory")
+    snap.psi_memory = _read_psi("/proc/pressure/memory", status.errors)
+    snap.psi_io = _read_psi("/proc/pressure/io", status.errors)
 
-    psi_io = read_text("/proc/pressure/io")
-    if psi_io:
-        snap.psi_io = _parse_psi(psi_io, status.errors)
-    if any("avg10" not in snap.psi_io.get(scope, {}) for scope in ("some", "full")):
-        status.errors.append("missing or invalid:/proc/pressure/io")
-
-    if status.errors and snap.mem_total_kb is None:
-        status.ok = False
+    status.ok = snap.mem_total_kb is not None
     return snap, status

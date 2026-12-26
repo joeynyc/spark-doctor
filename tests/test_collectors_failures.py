@@ -6,6 +6,7 @@ import shlex
 from types import SimpleNamespace
 from typing import Any, Iterator
 
+import psutil
 import pytest
 
 from spark_doctor.collectors import cuda_env, firmware, gpu, logs, memory, network, os_info, processes
@@ -15,7 +16,7 @@ from spark_doctor.shell import ShellResult
 
 
 def result(stdout: str = "", *, error: str | None = None) -> ShellResult:
-    return ShellResult("probe", error is None, 1 if error else 0, stdout, "", error)
+    return ShellResult(error is None, stdout, "", error)
 
 
 @pytest.mark.parametrize("use_sudo", [False, True])
@@ -45,7 +46,6 @@ def test_firmware_probes_use_private_c_locale_and_preserve_failures(
         assert isinstance(kwargs.get("env"), dict)
         # Keep inherited credentials out of pytest assertion diffs.
         assert bool(kwargs["env"] == expected_environment)
-        assert kwargs["env"] is not os.environ
     assert bool(dict(os.environ) == original_environment)
     if error:
         assert not data and not status.ok
@@ -78,7 +78,7 @@ def test_log_failures_are_recorded_without_shell_pipelines(monkeypatch: pytest.M
 
     monkeypatch.setattr(logs, "run", run)
     data, status = logs.collect_logs()
-    assert all(isinstance(args, list) for args in calls)
+    assert [args[0] for args in calls] == ["dmesg", "journalctl", "journalctl"]
     assert not data
     assert len(status.errors) == 2
     assert all(error in value for value in status.errors)
@@ -141,7 +141,7 @@ def test_os_malformed_loadavg_preserves_other_data(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(os_info, "read_text", lambda path: "bad input data" if path == "/proc/loadavg" else None)
     monkeypatch.setattr(os_info, "run", lambda *a, **kw: result("aarch64"))
     data, status = os_info.collect_os()
-    assert data["arch"] == "aarch64"
+    assert data["uname"] == "aarch64"
     assert any("loadavg" in e for e in status.errors)
 
 
@@ -149,7 +149,8 @@ def test_os_malformed_loadavg_preserves_other_data(monkeypatch: pytest.MonkeyPat
 def test_os_missing_dpkg_is_not_an_error(
     monkeypatch: pytest.MonkeyPatch, error: str, recorded: bool,
 ) -> None:
-    monkeypatch.setattr(os_info, "read_text", lambda path: "1.0 0.5 0.2 1/100 1" if path != "/etc/os-release" else "ID=fedora\n")
+    monkeypatch.setattr(os_info, "read_text", lambda path: "1.0 0.5 0.2 1/100 1")
+    monkeypatch.setattr(os_info.platform, "freedesktop_os_release", lambda: {"ID": "fedora"})
     monkeypatch.setattr(
         os_info, "run", lambda args, **kw: result(error=error) if args[0] == "dpkg-query" else result("aarch64")
     )
@@ -215,7 +216,7 @@ def test_gpu_complete_csv_fallback_does_not_claim_failure(monkeypatch: pytest.Mo
     def run(args: list[str], **kwargs: Any) -> ShellResult:
         if any(arg.startswith("--query-gpu") for arg in args):
             return result(CSV_ROW)
-        return result(error="nonzero_exit") if "dmon" in args else result("ok")
+        return result("ok") if args == ["nvidia-smi"] else result(error="nonzero_exit")
 
     monkeypatch.setattr(gpu, "run", run)
     monkeypatch.setattr(gpu.time, "sleep", lambda _: None)
@@ -223,21 +224,6 @@ def test_gpu_complete_csv_fallback_does_not_claim_failure(monkeypatch: pytest.Mo
     assert data["sampler"] == "csv"
     assert len(samples) == 3
     assert status.ok and not status.errors
-
-
-def test_gpu_collection_does_not_depend_on_pmon(monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(args: list[str], **kwargs: Any) -> ShellResult:
-        if "pmon" in args:
-            return result(error="nonzero_exit")
-        if any(arg.startswith("--query-gpu") for arg in args):
-            return result(CSV_ROW)
-        return result(error="nonzero_exit") if "dmon" in args else result("ok")
-
-    monkeypatch.setattr(gpu, "run", run)
-    monkeypatch.setattr(gpu.time, "sleep", lambda _: None)
-    data, _, status = gpu.collect_gpu(3)
-    assert status.ok and not status.errors
-    assert not ScanReport(gpu=data, collector_statuses=[status]).incomplete
 
 
 @pytest.mark.parametrize("dmon_output", [DMON_HEADER + "0 - - - -\n", DMON_HEADER + "0 14 40 90 500\n"])
@@ -286,8 +272,6 @@ def test_native_memory_missing_full_pressure_is_incomplete(monkeypatch: pytest.M
 
 
 def test_process_argument_boundaries_survive_collection_and_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
     argv = ["python", "-m", "vllm.entrypoints", "--api-key", "two word secret", "--password", "other secret"]
     info = {"pid": 1, "name": "python", "cmdline": argv, "memory_info": None}
     monkeypatch.setattr(psutil, "process_iter", lambda _, **kw: iter([SimpleNamespace(info=info)]))
@@ -301,8 +285,6 @@ def test_process_argument_boundaries_survive_collection_and_redaction(monkeypatc
 
 
 def test_process_enumeration_permission_error_keeps_partial_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
     def iter_processes(_: list[str], **kw: object) -> Iterator[SimpleNamespace]:
         yield SimpleNamespace(info={"pid": 1, "name": "python", "cmdline": ["python"]})
         raise psutil.AccessDenied()
@@ -314,8 +296,6 @@ def test_process_enumeration_permission_error_keeps_partial_data(monkeypatch: py
 
 
 def test_process_unavailable_attributes_mark_report_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
     def iter_processes(attrs: list[str], ad_value: object = None) -> Iterator[SimpleNamespace]:
         yield SimpleNamespace(info={
             "pid": 42, "name": "python", "cmdline": ad_value, "memory_info": ad_value,

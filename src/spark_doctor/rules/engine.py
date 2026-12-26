@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable
 
 from ..models import Finding, ScanReport
@@ -9,14 +10,10 @@ RuleFn = Callable[[ScanReport], list[Finding]]
 _SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2}
 
 
+@dataclass(frozen=True)
 class Rule:
-    def __init__(self, id: str, title: str, fn: RuleFn) -> None:
-        self.id = id
-        self.title = title
-        self.fn = fn
-
-    def run(self, report: ScanReport) -> list[Finding]:
-        return self.fn(report) or []
+    id: str
+    fn: RuleFn
 
 
 def run_rules(report: ScanReport, rules: list[Rule] | None = None) -> list[Finding]:
@@ -24,7 +21,7 @@ def run_rules(report: ScanReport, rules: list[Rule] | None = None) -> list[Findi
     findings: list[Finding] = []
     for r in rules:
         try:
-            findings.extend(r.run(report))
+            findings.extend(r.fn(report))
         except Exception as e:  # noqa: BLE001
             findings.append(
                 Finding(

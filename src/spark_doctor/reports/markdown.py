@@ -15,7 +15,7 @@ def _list(items: list[str]) -> str:
 def render_markdown(report: ScanReport) -> str:
     lines: list[str] = []
     status = overall_status(report)
-    lines.append(f"# Spark Doctor Report\n")
+    lines.append("# Spark Doctor Report\n")
     lines.append(f"**Overall: {status}**  ")
     lines.append(f"Schema version: {report.schema_version}  ")
     lines.append(f"Spark Doctor version: {report.spark_doctor_version}  ")
@@ -24,7 +24,6 @@ def render_markdown(report: ScanReport) -> str:
     if report.incomplete:
         lines.append("Some checks could not finish. See collector notes and rule errors; system health is not fully assessed.\n")
 
-    # Summary of findings
     if report.findings:
         lines.append("## Findings\n")
         for i, f in enumerate(report.findings, start=1):
@@ -57,9 +56,8 @@ def render_markdown(report: ScanReport) -> str:
             body.append("- PyTorch could not be imported here; its CUDA compatibility was not assessed.")
         lines.append(_section("Selected Python environment", "\n".join(body)))
 
-    # Hardware / OS
     os_body = []
-    osr = report.os.get("os_release") if report.os else None
+    osr = report.os.get("os_release")
     if osr:
         for k in ("PRETTY_NAME", "NAME", "VERSION", "ID"):
             if osr.get(k):
@@ -71,7 +69,6 @@ def render_markdown(report: ScanReport) -> str:
     if os_body:
         lines.append(_section("Hardware and OS", "\n".join(os_body)))
 
-    # GPU
     gpu_body = []
     if report.gpu:
         gpu_body.append(f"- available: {report.gpu.get('available')}")
@@ -93,7 +90,6 @@ def render_markdown(report: ScanReport) -> str:
     if gpu_body:
         lines.append(_section("GPU telemetry", "\n".join(gpu_body)))
 
-    # Memory
     if report.memory:
         m = report.memory
         mem_body = []
@@ -111,7 +107,6 @@ def render_markdown(report: ScanReport) -> str:
         if mem_body:
             lines.append(_section("Memory pressure", "\n".join(mem_body)))
 
-    # Docker / runtime
     if report.docker:
         d = report.docker
         dk = [
@@ -124,7 +119,6 @@ def render_markdown(report: ScanReport) -> str:
             dk.append(f"- running containers: {len(d['containers'])}")
         lines.append(_section("Docker / runtime state", "\n".join(dk)))
 
-    # Processes
     model_procs = [p for p in report.processes if p.detected_backend]
     if model_procs:
         body = []
@@ -133,8 +127,7 @@ def render_markdown(report: ScanReport) -> str:
             body.append(f"- pid={p.pid} backend={p.detected_backend} rss={rss_gb:.1f} GB cmd=`{p.command}`")
         lines.append(_section("Running model processes", "\n".join(body)))
 
-    # Network
-    if report.network and report.network.get("interfaces"):
+    if report.network.get("interfaces"):
         body = []
         for iface in report.network["interfaces"]:
             entry = f"- {iface.get('name')}: state={iface.get('operstate')}"
@@ -153,21 +146,16 @@ def render_markdown(report: ScanReport) -> str:
         for k, v in report.logs.items():
             if not v:
                 continue
-            snippet = v if len(v) < 2000 else v[-2000:]
-            body.append(f"### {k}\n\n```\n{snippet}\n```")
+            body.append(f"### {k}\n\n```\n{v[-2000:]}\n```")
         if body:
             title = "Recent logs (redacted)" if report.anonymized else "Recent logs (not redacted)"
             lines.append(_section(title, "\n\n".join(body)))
 
-    # Collector statuses
     errs = [s for s in report.collector_statuses if not s.ok or s.errors]
     if errs:
         body = []
         for s in errs:
             body.append(f"- {s.name}: ok={s.ok}; errors={s.errors}")
         lines.append(_section("Collector notes", "\n".join(body)))
-
-    if report.reproduction_notes:
-        lines.append(_section("Reproduction notes", report.reproduction_notes))
 
     return "\n".join(lines).rstrip() + "\n"

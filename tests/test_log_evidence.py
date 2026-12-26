@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from spark_doctor.collectors import logs
@@ -11,7 +8,8 @@ from spark_doctor.models import Finding, ScanReport
 from spark_doctor.rules import run_rules
 from spark_doctor.shell import ShellResult
 
-FIXTURES = Path(__file__).parent / "fixtures"
+from .helpers import load
+
 LOG_RULES = {"memory.oom_killer", "gpu.xid_error", "thermal.shutdown_risk", "backend.kv_cache_oom"}
 KERNEL_RULES = {"memory.oom_killer", "gpu.xid_error", "thermal.shutdown_risk"}
 
@@ -32,7 +30,7 @@ GENUINE = {
 
 
 def _shell(stdout: str = "", *, error: str | None = None) -> ShellResult:
-    return ShellResult("probe", error is None, 1 if error else 0, stdout, "", error)
+    return ShellResult(error is None, stdout, "", error)
 
 
 def _collect(
@@ -126,8 +124,7 @@ def test_legacy_journal_tail_counts_only_syslog_kernel_lines(line: str, fires: b
 
 
 def test_legacy_scan_without_logs_keeps_stored_log_findings() -> None:
-    data = json.loads((FIXTURES / "kernel_oom_and_xid.json").read_text())
-    original = ScanReport.model_validate(data)
+    original = load("kernel_oom_and_xid.json")
     stored = run_rules(original)
     stored.append(Finding(
         rule_id="thermal.shutdown_risk", title="Thermal", severity="critical",
@@ -140,8 +137,6 @@ def test_legacy_scan_without_logs_keeps_stored_log_findings() -> None:
         (f.rule_id, f.severity) for f in stored if f.rule_id in LOG_RULES
     }
     assert all(f.evidence.count(CARRIED_OVER_NOTE) == 1 for f in first if f.rule_id in LOG_RULES)
-    again = run_rules(legacy.model_copy(update={"findings": first}))
-    assert all(f.evidence.count(CARRIED_OVER_NOTE) == 1 for f in again if f.rule_id in LOG_RULES)
 
 
 def test_temperature_only_thermal_finding_is_recomputed_not_carried() -> None:

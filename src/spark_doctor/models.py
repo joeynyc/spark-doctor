@@ -17,7 +17,6 @@ class MetricSample(BaseModel):
     gpu_utilization_percent: float | None = None
     gpu_power_draw_watts: float | None = None
     gpu_clock_mhz: float | None = None
-    gpu_memory_clock_mhz: float | None = None
     gpu_temperature_c: float | None = None
 
 
@@ -63,12 +62,16 @@ class Finding(BaseModel):
     source_note: str = ""
 
 
+LogSource = Literal["kernel", "journal"]
+LogSignal = Literal["oom_kill", "xid", "thermal", "kv_cache_oom"]
+
+
 class LogEvidence(BaseModel):
     """One log line that matched a diagnostic signal. Only matched lines are kept so
     log-based findings can be re-derived after the raw logs are discarded."""
 
-    source: Literal["kernel", "journal"]
-    signal: Literal["oom_kill", "xid", "thermal", "kv_cache_oom"]
+    source: LogSource
+    signal: LogSignal
     line: str
 
 
@@ -92,7 +95,6 @@ class ScanReport(BaseModel):
     log_evidence: list[LogEvidence] | None = None
     collector_statuses: list[CollectorStatus] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
-    reproduction_notes: str | None = None
 
     @field_validator("os", "gpu", "network", "docker")
     @classmethod

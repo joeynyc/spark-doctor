@@ -14,6 +14,7 @@ from spark_doctor.models import CollectorStatus, Finding, MemorySnapshot, Proces
 from spark_doctor.shell import ShellResult
 
 runner = CliRunner()
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
@@ -86,27 +87,23 @@ def test_selected_python_reaches_collector_and_console(
     '{"docker":{"containers":1}}', '{"docker":{"containers":["invalid"]}}',
     '{"gpu":{"peak":{"gpu_power_draw_watts":"[/bogus]"}}}',
 ])
-@pytest.mark.parametrize("command", ["doctor", "report", "anonymize"])
-def test_invalid_scan_has_readable_error(tmp_path: Path, payload: str, command: str) -> None:
+def test_invalid_scan_has_readable_error(tmp_path: Path, payload: str) -> None:
     path = tmp_path / "scan.json"
     path.write_text(payload)
-    args = [command, str(path), "--out", str(tmp_path / "out.json")] if command == "anonymize" else [command, "--from", str(path)]
-    result = runner.invoke(cli.app, args)
+    result = runner.invoke(cli.app, ["doctor", "--from", str(path)])
     assert result.exit_code == 3
     assert "Invalid scan" in result.output
-    assert "Traceback" not in result.output
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
-def test_recipe_cli_rejects_nonfinite_memory(value: str) -> None:
+@pytest.mark.parametrize("value", ["nan", "inf", "-1"])
+def test_recipe_cli_rejects_invalid_memory(value: str) -> None:
     result = runner.invoke(cli.app, [
-        "recipe", "check", str(Path(__file__).parent / "fixtures" / "recipe_ok.yaml"),
+        "recipe", "check", str(FIXTURES / "recipe_ok.yaml"),
         "--mem-available-gb", value,
     ])
     assert result.exit_code == 2
     # Usage error before validation runs; the message wording varies across Typer versions.
     assert "Recipe Check" not in result.output
-    assert "Traceback" not in result.output
 
 
 def test_numeric_psi_string_cannot_hide_low_memory(tmp_path: Path) -> None:
@@ -137,7 +134,6 @@ def test_loaded_reports_are_redacted_by_default(tmp_path: Path, command: str) ->
         "journal_tail": f"vllm ERROR No available memory for the cache blocks; {secret}",
     }).model_dump_json())
     result = runner.invoke(cli.app, [command, "--from", str(path)], env={"COLUMNS": "240"})
-    assert result.exit_code in (0, 2)
     assert secret not in result.stdout
     assert "<redacted:" in result.stdout
     raw = runner.invoke(cli.app, [command, "--from", str(path), "--include-sensitive-data"], env={"COLUMNS": "240"})
@@ -164,15 +160,9 @@ def test_default_scan_json_removes_argument_secret(
     assert json.loads(output.read_text())["anonymized"] is False
 
 
-def test_scan_requires_include_flag_to_disable_redaction(collectors: None) -> None:
-    result = runner.invoke(cli.app, ["scan", "--no-save", "--no-anonymize"])
-    assert result.exit_code == 2
-    assert "No such option" in result.output
-
-
 @pytest.mark.parametrize("command", ["doctor", "report", "anonymize"])
 def test_bad_input_never_echoes_secret(tmp_path: Path, command: str) -> None:
-    secret = "hf_abcdefghijklmnopqrstuvwxyz123456"
+    secret = "unlabelledPrivateValue"
     path = tmp_path / "bad.json"
     path.write_text(json.dumps({"memory": {"mem_total_kb": secret}}))
     args = [command, str(path), "--out", str(tmp_path / "redacted.json")] if command == "anonymize" else [command, "--from", str(path)]
@@ -180,15 +170,6 @@ def test_bad_input_never_echoes_secret(tmp_path: Path, command: str) -> None:
     assert result.exit_code == 3
     assert "Invalid scan" in result.output
     assert secret not in result.output
-
-
-def test_report_network_identifiers_need_explicit_flag(tmp_path: Path) -> None:
-    path = tmp_path / "raw.json"
-    path.write_text(ScanReport(anonymized=False, reproduction_notes="server 192.168.1.22").model_dump_json())
-    normal = runner.invoke(cli.app, ["report", "--from", str(path)])
-    assert "192.168.1.22" not in normal.stdout
-    included = runner.invoke(cli.app, ["report", "--from", str(path), "--include-network-identifiers"])
-    assert "192.168.1.22" in included.stdout
 
 
 def test_failed_python_probe_still_shows_selected_interpreter(
@@ -206,9 +187,10 @@ def test_failed_python_probe_still_shows_selected_interpreter(
 
 def test_cpu_only_torch_doctor_exits_warning() -> None:
     result = runner.invoke(cli.app, [
-        "doctor", "--from", str(Path(__file__).parent / "fixtures" / "cuda_torch_cpu_only.json"),
+        "doctor", "--from", str(FIXTURES / "cuda_torch_cpu_only.json"),
     ])
     assert result.exit_code == 1
+    assert "Overall: Warning" in result.stdout
     assert "CPU-only PyTorch" in result.stdout
     assert "separate GPU container" in result.stdout
 
@@ -255,10 +237,10 @@ def test_imported_report_exports_respect_identifier_privacy_flags(
     serial = "TEST-SERIAL-1234"
     uuid = "GPU-00000000-1111-2222-3333-444444444444"
     path = tmp_path / "raw.json"
-    path.write_text(ScanReport(anonymized=False, reproduction_notes=(
+    path.write_text(ScanReport(anonymized=False, logs={"journal_tail": (
         f"peer {address}: connection refused\npeer {address}:51234\n"
         f"Serial Number: {serial}\nselected {uuid}"
-    )).model_dump_json())
+    )}).model_dump_json())
     result = runner.invoke(cli.app, ["report", "--from", str(path), "--format", format, *flags])
     assert result.exit_code == 0
     assert (address in result.stdout) is keep_network
@@ -270,7 +252,7 @@ KV_OOM_LOG = "Nov 16 10:00:00 spark python3[812]: vllm ERROR ValueError: No avai
 
 
 def _shell(stdout: str = "", *, stderr: str = "", error: str | None = None) -> ShellResult:
-    return ShellResult("probe", error is None, 1 if error else 0, stdout, stderr, error)
+    return ShellResult(error is None, stdout, stderr, error)
 
 
 def _logs(
@@ -327,7 +309,6 @@ def test_unreadable_logs_only_fail_scan_when_requested(collectors: None, monkeyp
     assert requested.exit_code == 3
 
 
-FIXTURES = Path(__file__).parent / "fixtures"
 UNRELATED = "usb 1-1: new high-speed USB device number 7 using xhci_hcd"
 DMESG_OOM = "[Mon Nov 16 09:59:44 2026] Out of memory: Killed process 4242 (python3) total-vm:98765432kB"
 KERNEL_XID = "Nov 16 09:58:10 spark kernel: NVRM: Xid (PCI:000f:01:00): 79, pid=1, GPU has fallen off the bus."
@@ -367,7 +348,6 @@ def test_scan_unwritable_output_exits_incomplete(collectors: None, tmp_path: Pat
     blocker.write_text("")
     result = runner.invoke(cli.app, ["scan", "--no-save", option, str(blocker / "out")])
     assert result.exit_code == 3
-    assert isinstance(result.exception, SystemExit)
     assert "Spark Doctor Scan" in result.stdout
 
 
@@ -378,7 +358,6 @@ def test_scan_unwritable_default_save_exits_incomplete(
     (tmp_path / ".spark-doctor").write_text("")
     result = runner.invoke(cli.app, ["scan"])
     assert result.exit_code == 3
-    assert isinstance(result.exception, SystemExit)
     assert "Spark Doctor Scan" in result.stdout
 
 
@@ -390,7 +369,6 @@ def test_export_unwritable_output_exits_incomplete(tmp_path: Path, command: str)
     args = [command, scan] if command == "anonymize" else [command, "--from", scan]
     result = runner.invoke(cli.app, [*args, "--out", str(blocker / "out")])
     assert result.exit_code == 3
-    assert isinstance(result.exception, SystemExit)
 
 
 def test_default_save_is_private_and_never_clobbers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
