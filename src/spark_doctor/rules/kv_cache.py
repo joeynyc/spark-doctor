@@ -4,14 +4,6 @@ from .. import log_evidence
 from ..models import Finding, ScanReport
 from .engine import Rule
 
-# vLLM raises "No available memory for the cache blocks" when, after loading weights
-# and reserving activation + CUDA-graph memory, nothing is left for the KV cache.
-# On GB10 this is usually the CUDA graphs — captured once at startup and held for the
-# model's lifetime, reserved against the KV budget — NOT host memory pressure, and NOT
-# something a smaller quant fixes. This is a distinct failure from memory.uma_pressure
-# (which is host RAM/PSI) and must not be "fixed" by lowering gpu_memory_utilization,
-# which can make it worse.
-
 
 def _evaluate(report: ScanReport) -> list[Finding]:
     hits = [f"System journal: {e.line[:200]}" for e in log_evidence.lines_for(report, "kv_cache_oom")]
@@ -58,6 +50,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_backend_kv_cache_oom = Rule(
     id="backend.kv_cache_oom",
-    title="vLLM KV cache allocation failure (CUDA-graph memory)",
     fn=_evaluate,
 )

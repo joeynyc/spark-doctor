@@ -9,16 +9,6 @@ PSI_FULL_CRITICAL = 5.0
 PSI_SOME_WARNING = 10.0
 
 
-def _psi_avg10(psi: object, scope: str) -> float | None:
-    if not isinstance(psi, dict):
-        return None
-    entry = psi.get(scope)
-    if not isinstance(entry, dict):
-        return None
-    value = entry.get("avg10")
-    return float(value) if isinstance(value, (int, float)) else None
-
-
 def _evaluate(report: ScanReport) -> list[Finding]:
     mem = report.memory
     if mem is None:
@@ -38,8 +28,8 @@ def _evaluate(report: ScanReport) -> list[Finding]:
         evidence.append(f"MemTotal {mem_total_gb:.1f} GB")
 
     # PSI avg10 is the percent (0-100) of the last 10 s that tasks were stalled on memory.
-    psi_some_avg10 = _psi_avg10(mem.psi_memory, "some")
-    psi_full_avg10 = _psi_avg10(mem.psi_memory, "full")
+    psi_some_avg10 = mem.psi_memory.get("some", {}).get("avg10")
+    psi_full_avg10 = mem.psi_memory.get("full", {}).get("avg10")
     if psi_full_avg10 is not None:
         evidence.append(f"memory PSI full avg10 {psi_full_avg10:.1f}%")
 
@@ -101,6 +91,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_memory_uma_pressure = Rule(
     id="memory.uma_pressure",
-    title="Unified memory pressure elevated",
     fn=_evaluate,
 )

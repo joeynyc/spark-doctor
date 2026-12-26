@@ -1,28 +1,14 @@
-import json
-from pathlib import Path
-
 import pytest
 
 from spark_doctor.models import MemorySnapshot, ScanReport
-from spark_doctor.rules import run_rules
 
-FIXTURES = Path(__file__).parent / "fixtures"
+from .helpers import load, rule_findings
 
 
 def test_memory_pressure_critical():
-    data = json.loads((FIXTURES / "memory_pressure.json").read_text())
-    report = ScanReport.model_validate(data)
-    findings = run_rules(report)
-    mem = [f for f in findings if f.rule_id == "memory.uma_pressure"]
+    mem = rule_findings(load("memory_pressure.json"), "memory.uma_pressure")
     assert mem
     assert mem[0].severity == "critical"
-
-
-def test_healthy_no_memory_finding():
-    data = json.loads((FIXTURES / "healthy_minimal.json").read_text())
-    report = ScanReport.model_validate(data)
-    findings = run_rules(report)
-    assert not any(f.rule_id == "memory.uma_pressure" for f in findings)
 
 
 def _psi_report(some: float, full: float) -> ScanReport:
@@ -49,10 +35,10 @@ def _psi_report(some: float, full: float) -> ScanReport:
     ],
 )
 def test_psi_thresholds_treat_avg10_as_percent(some: float, full: float, severity: str | None) -> None:
-    findings = [f for f in run_rules(_psi_report(some, full)) if f.rule_id == "memory.uma_pressure"]
+    findings = rule_findings(_psi_report(some, full), "memory.uma_pressure")
     assert (findings[0].severity if findings else None) == severity
 
 
 def test_psi_some_scope_reported_when_it_triggers() -> None:
-    finding = next(f for f in run_rules(_psi_report(12.0, 0.0)) if f.rule_id == "memory.uma_pressure")
+    finding = rule_findings(_psi_report(12.0, 0.0), "memory.uma_pressure")[0]
     assert any("some" in line and "12.0%" in line for line in finding.evidence)

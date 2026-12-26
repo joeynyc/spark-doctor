@@ -3,20 +3,11 @@ from __future__ import annotations
 import re
 import shlex
 
+import psutil
+
 from ..models import CollectorStatus, ProcessInfo
 
 # Keys are normalized by _norm(): basename, lowercase, ".py" stripped, "-" -> "_".
-_EXECUTABLES: dict[str, str] = {
-    "vllm": "vllm",
-    "ollama": "ollama",
-    "ollama_llama_server": "ollama",
-    "llama_server": "llama.cpp",
-    "llama_cli": "llama.cpp",
-    "sglang": "sglang",
-    "litellm": "litellm",
-    "open_webui": "open-webui",
-    "comfyui": "comfyui",
-}
 # Matched against `-m` module roots and python script path components.
 _PYTHON_PACKAGES: dict[str, str] = {
     "vllm": "vllm",
@@ -25,6 +16,12 @@ _PYTHON_PACKAGES: dict[str, str] = {
     "litellm": "litellm",
     "open_webui": "open-webui",
     "comfyui": "comfyui",
+}
+_EXECUTABLES = _PYTHON_PACKAGES | {
+    "ollama": "ollama",
+    "ollama_llama_server": "ollama",
+    "llama_server": "llama.cpp",
+    "llama_cli": "llama.cpp",
 }
 _ASGI_RUNNERS = {"uvicorn", "gunicorn", "hypercorn"}
 _PYTHON_RE = re.compile(r"python(\d+(\.\d+)*)?")
@@ -52,11 +49,11 @@ def _python_target(args: list[str]) -> tuple[str, str, list[str]] | None:
     i = 0
     while i < len(args):
         a = args[i]
-        if a.startswith("-m") and not a.startswith("--"):
+        if a.startswith("-m"):
             if len(a) > 2:
                 return "module", a[2:], args[i + 1:]
             return ("module", args[i + 1], args[i + 2:]) if i + 1 < len(args) else None
-        if a == "-" or (a.startswith("-c") and not a.startswith("--")):
+        if a == "-" or a.startswith("-c"):
             return None
         if a in _PY_OPTS_WITH_VALUE:
             i += 2
@@ -79,7 +76,7 @@ def _is_model_server(names: list[str], args: list[str]) -> bool:
     words = {w for n in names for w in re.split(r"[_.\-]", n)}
     if not words & _SERVE_WORDS:
         return False
-    if names and names[0] == "transformers":
+    if names[0] == "transformers":
         return True
     return any(a.startswith("--model") for a in args)
 
@@ -132,16 +129,9 @@ def _printable(text: str) -> str:
     return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
-def collect_processes(limit: int = 50) -> tuple[list[ProcessInfo], CollectorStatus]:
+def collect_processes() -> tuple[list[ProcessInfo], CollectorStatus]:
     status = CollectorStatus(name="processes", ok=True)
     out: list[ProcessInfo] = []
-    try:
-        import psutil
-    except ImportError:
-        status.ok = False
-        status.errors.append("psutil not installed")
-        return out, status
-
     procs: list[tuple[int, dict]] = []
     denied = 0
     unavailable = object()
@@ -150,32 +140,27 @@ def collect_processes(limit: int = 50) -> tuple[list[ProcessInfo], CollectorStat
             ["pid", "ppid", "name", "cmdline", "memory_info", "memory_percent"],
             ad_value=unavailable,
         ):
-            try:
-                if any(value is unavailable for value in p.info.values()):
-                    denied += 1
-                info = {key: None if value is unavailable else value for key, value in p.info.items()}
-                rss = info["memory_info"].rss if info.get("memory_info") else None
-                procs.append((rss or 0, info))
-            except psutil.NoSuchProcess:
-                continue
-            except psutil.AccessDenied:
+            if any(value is unavailable for value in p.info.values()):
                 denied += 1
+            info = {key: None if value is unavailable else value for key, value in p.info.items()}
+            rss = info["memory_info"].rss if info.get("memory_info") else None
+            procs.append((rss or 0, info))
     except (psutil.Error, OSError) as exc:
         status.errors.append(f"process enumeration: {type(exc).__name__}")
     if denied:
         status.errors.append(f"process enumeration: attributes unavailable for {denied} processes (access denied or exited)")
 
     procs.sort(key=lambda x: x[0], reverse=True)
-    for rss, info in procs[:limit]:
+    for rss, info in procs[:50]:
         cmdline = [_printable(arg) for arg in info.get("cmdline") or []]
         args_str = shlex.join(cmdline)
         name = _printable(info.get("name") or (cmdline[0] if cmdline else ""))
-        backend = _detect_backend(name or "", cmdline)
+        backend = _detect_backend(name, cmdline)
         out.append(
             ProcessInfo(
                 pid=info["pid"],
                 ppid=info.get("ppid"),
-                command=name or "",
+                command=name,
                 args=args_str,
                 rss_kb=(rss // 1024) if rss else None,
                 mem_percent=info.get("memory_percent"),

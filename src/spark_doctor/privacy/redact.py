@@ -42,25 +42,19 @@ HOME_PATH_RE = re.compile(r'''(?:(?<!\w)|(?<=[\s"']-[A-Za-z]))/(?:home|Users)/[^
 
 
 TOKEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # Hugging Face tokens
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "<redacted:hf_token>"),
-    # NGC API keys (base64-ish, long)
     (re.compile(r"\bnvapi-[A-Za-z0-9_\-]{20,}\b"), "<redacted:ngc_token>"),
-    # GitHub classic and fine-grained tokens
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "<redacted:github_token>"),
     (re.compile(r"(?i)(authorization\\?['\"]?[ \t]*[:=][ \t]*\\?['\"]?(?:Basic|Bearer|Token)[ \t]+)[^\s'\"<>,\\]+"),
      r"\1<redacted:token>"),
     (re.compile(r"(?i)(?<![\w-])(Bearer)\s+(?!--)[A-Za-z0-9_\-\.=+/~]{12,}"), r"\1 <redacted:token>"),
     # No slash here: file paths often follow the word "token".
     (re.compile(r"(?i)(?<![\w-])(Token)\s+(?!--)[A-Za-z0-9_\-\.=]{12,}"), r"\1 <redacted:token>"),
-    # AWS-style
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "<redacted:aws_key>"),
-    # JWT
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"), "<redacted:jwt>"),
     # Listed prefixes only, so names such as `sk-hynix-...` stay readable.
     (re.compile(r"\bsk-(?:(?:proj|svcacct|admin|None|ant|or)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}\b)"),
      "<redacted:sk_token>"),
-    # SSH private key blocks
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
      "<redacted:private_key>"),
 ]
@@ -152,9 +146,9 @@ def _redact_ipv6(match: re.Match[str]) -> str:
     for start in starts:
         for end in ends:
             address = candidate[start:end]
-            _, separator, port = address.rpartition(":")
+            _, _, port = address.rpartition(":")
             host_ends = [end]
-            if separator and port.isdecimal() and len(port) <= 5 and int(port) <= 65535:
+            if port.isdecimal() and len(port) <= 5 and int(port) <= 65535:
                 host_ends.append(end - len(port) - 1)
             for host_end in host_ends:
                 try:
@@ -166,10 +160,8 @@ def _redact_ipv6(match: re.Match[str]) -> str:
 
 
 def _redact_secret(match: re.Match[str]) -> str:
-    for group, quote in (("single_prefix", "'"), ("double_prefix", '"'), ("prefix", "")):
-        if (prefix := match.group(group)) is not None:
-            return f"{quote}{prefix}<redacted:secret>{quote}"
-    return match.group()
+    quote = {"single_prefix": "'", "double_prefix": '"'}.get(match.lastgroup, "")
+    return f"{quote}{match[match.lastgroup]}<redacted:secret>{quote}"
 
 
 def _redact_user_credential(match: re.Match[str]) -> str:
@@ -203,11 +195,11 @@ def _current_identifiers() -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         out["user"] = getpass.getuser()
-    except Exception:  # noqa: BLE001
+    except (ImportError, KeyError, OSError):
         pass
     try:
         out["host"] = socket.gethostname()
-    except Exception:  # noqa: BLE001
+    except OSError:
         pass
     if sudo_user := os.environ.get("SUDO_USER"):
         out["sudo_user"] = sudo_user
@@ -221,8 +213,6 @@ def redact_text(
     include_network_identifiers: bool = False,
     identifiers: dict[str, str] | None = None,
 ) -> str:
-    if not isinstance(text, str) or not text:
-        return text
     ids = identifiers if identifiers is not None else _current_identifiers()
 
     # One pass keeps closing shell quotes and embedded placeholders inside their value.
@@ -241,7 +231,7 @@ def redact_text(
     text = _replace_unredacted(text, EMAIL_RE, "<redacted:email>")
 
     home = ids.get("home")
-    if home and home not in ("/", ""):
+    if home and home != "/":
         text = _replace_unredacted(text, re.compile(re.escape(home)), "<redacted:home>")
     text = _replace_unredacted(text, HOME_PATH_RE, "<redacted:home>")
     for user in (ids.get("user"), ids.get("sudo_user")):
@@ -266,18 +256,12 @@ def redact_text(
 
 def redact_obj(
     obj: Any,
-    *,
     include_network_identifiers: bool = False,
     identifiers: dict[str, str] | None = None,
+    schema_keys: frozenset[str] = frozenset(),
 ) -> Any:
     if identifiers is None:
         identifiers = _current_identifiers()
-    return _redact_obj(obj, include_network_identifiers, identifiers, frozenset())
-
-
-def _redact_obj(
-    obj: Any, include_network_identifiers: bool, identifiers: dict[str, str], schema_keys: frozenset[str],
-) -> Any:
     if isinstance(obj, str):
         return redact_text(
             obj,
@@ -285,7 +269,7 @@ def _redact_obj(
             identifiers=identifiers,
         )
     if isinstance(obj, (list, tuple)):
-        items = (_redact_obj(x, include_network_identifiers, identifiers, schema_keys) for x in obj)
+        items = (redact_obj(x, include_network_identifiers, identifiers, schema_keys) for x in obj)
         return list(items) if isinstance(obj, list) else tuple(items)
     if isinstance(obj, dict):
         out: dict[Any, Any] = {}
@@ -295,7 +279,7 @@ def _redact_obj(
             elif isinstance(k, str) and HARDWARE_KEY_RE.fullmatch(k) and v is not None:
                 value = "<redacted:hardware_id>"
             else:
-                value = _redact_obj(v, include_network_identifiers, identifiers, schema_keys)
+                value = redact_obj(v, include_network_identifiers, identifiers, schema_keys)
             if isinstance(k, str) and k not in schema_keys:
                 k = redact_text(k, include_network_identifiers=include_network_identifiers, identifiers=identifiers)
             # Distinct keys can redact to the same placeholder; the last one wins.
@@ -308,8 +292,8 @@ def _redact_obj(
 def _report_schema_keys() -> frozenset[str]:
     # A username or hostname equal to a field name (e.g. `docker`) must not rename report fields.
     schema = ScanReport.model_json_schema()
-    models = [schema, *schema.get("$defs", {}).values()]
-    return frozenset(name for model in models for name in model.get("properties", {}))
+    models = [schema, *schema["$defs"].values()]
+    return frozenset(name for model in models for name in model["properties"])
 
 
 def redact_report(report: ScanReport, *, include_network_identifiers: bool = False) -> ScanReport:
@@ -319,8 +303,8 @@ def redact_report(report: ScanReport, *, include_network_identifiers: bool = Fal
     uname = report.os.get("uname")
     if isinstance(uname, str):
         parts = uname.split()
-        if len(parts) >= 3 and parts[0] in {"Linux", "Darwin"} and not REDACTION_RE.fullmatch(parts[1]):
+        if len(parts) >= 3 and parts[0] in {"Linux", "Darwin"}:
             identifiers["source_host"] = parts[1]
-    redacted = _redact_obj(data, include_network_identifiers, identifiers, _report_schema_keys())
+    redacted = redact_obj(data, include_network_identifiers, identifiers, _report_schema_keys())
     redacted["anonymized"] = True
     return ScanReport.model_validate(redacted)

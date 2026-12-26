@@ -34,7 +34,7 @@ tests/
 ## Adding a rule
 
 1. New function `(report: ScanReport) -> list[Finding]` in `rules/<area>.py`.
-2. Wrap in `Rule(id, title, fn)`; register in `rules/engine.py::_lazy_rules`.
+2. Wrap in `Rule(id, fn)`; register in `rules/engine.py::_lazy_rules`.
 3. Add a fixture in `tests/fixtures/`.
 4. Add a test in `tests/test_rules_*.py`.
 

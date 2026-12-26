@@ -13,9 +13,6 @@
   "docker": {},
   "network": {},
   "processes": [],
-  "logs": {
-    "dmesg_tail": "kernel: thermal shutdown triggered on CPU zone 0"
-  },
   "collector_statuses": [],
   "findings": []
 }

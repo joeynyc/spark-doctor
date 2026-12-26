@@ -37,10 +37,9 @@ def test_optional_probe_failure_preserves_core_data(
             assert timeout == 60
             probes.append(args[-1])
             if args[-1] == cuda_env._PY_PROBE:
-                return ShellResult("python", True, 0, json.dumps(core), "")
-            assert args[-1] == cuda_env._OPTIONAL_PKG_PROBE
-            return ShellResult("python", error is None, -11 if error else 0, stdout, "", error)
-        return ShellResult(args[0], False, None, "", "", "command_not_found")
+                return ShellResult(True, json.dumps(core))
+            return ShellResult(error is None, stdout, "", error)
+        return ShellResult(False, error="command_not_found")
 
     monkeypatch.setattr(cuda_env, "run", fake_run)
     data, status = cuda_env.collect_cuda_env("test-python")
@@ -60,13 +59,13 @@ def test_optional_probe_merges_package_results(monkeypatch: pytest.MonkeyPatch) 
                 "nvcc": "release 13.0",
                 "ldconfig": "",
             }[args[0]]
-            return ShellResult(args[0], True, 0, output, "")
+            return ShellResult(True, output)
         result = (
             {"torch_import_ok": True}
             if args[-1] == cuda_env._PY_PROBE
             else {"optional_gpu_packages": optional}
         )
-        return ShellResult("python", True, 0, "import notice\n" + json.dumps(result), "")
+        return ShellResult(True, "import notice\n" + json.dumps(result))
 
     monkeypatch.setattr(cuda_env, "run", fake_run)
     data, status = cuda_env.collect_cuda_env("test-python")

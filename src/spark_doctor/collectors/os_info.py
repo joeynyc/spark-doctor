@@ -1,29 +1,19 @@
 from __future__ import annotations
 
+import platform
 from typing import Any
 
 from ..models import CollectorStatus
 from ..shell import read_text, run
 
 
-def _parse_os_release(text: str) -> dict[str, str]:
-    data: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" not in line or line.startswith("#"):
-            continue
-        k, _, v = line.partition("=")
-        data[k.strip()] = v.strip().strip('"')
-    return data
-
-
 def collect_os() -> tuple[dict[str, Any], CollectorStatus]:
     status = CollectorStatus(name="os", ok=True)
     out: dict[str, Any] = {}
 
-    os_release = read_text("/etc/os-release")
-    if os_release:
-        out["os_release"] = _parse_os_release(os_release)
-    else:
+    try:
+        out["os_release"] = platform.freedesktop_os_release()
+    except (OSError, ValueError):
         status.errors.append("missing:/etc/os-release")
 
     uname = run(["uname", "-a"])
@@ -32,11 +22,7 @@ def collect_os() -> tuple[dict[str, Any], CollectorStatus]:
     else:
         status.errors.append(f"uname -a: {uname.error}")
 
-    arch = run(["uname", "-m"])
-    if arch.ok:
-        out["arch"] = arch.stdout.strip()
-    else:
-        status.errors.append(f"uname -m: {arch.error}")
+    out["arch"] = platform.machine()
 
     uptime = read_text("/proc/uptime")
     if uptime:
@@ -73,8 +59,5 @@ def collect_os() -> tuple[dict[str, Any], CollectorStatus]:
     if not pkg.ok and pkg.error != "command_not_found":
         status.errors.append(f"dpkg-query: {pkg.error}")
 
-    if not status.errors:
-        status.ok = True
-    else:
-        status.ok = bool(out)
+    status.ok = bool(out)
     return out, status

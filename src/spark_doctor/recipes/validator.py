@@ -4,7 +4,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import yaml
 
@@ -19,26 +19,18 @@ class RecipeIssue:
     severity: Literal["info", "warning", "critical"]
     title: str
     detail: str
-    suggested_fix: str | None = None
+    suggested_fix: str
 
 
 @dataclass
 class RecipeCheckResult:
-    recipe_name: str
     status: Literal["pass", "warn", "fail"]
     issues: list[RecipeIssue] = field(default_factory=list)
 
-    @property
-    def ok(self) -> bool:
-        return self.status == "pass"
 
-
-def _load_registry() -> dict[str, Any]:
-    reg_path = Path(__file__).parent / "known_registry.yaml"
-    try:
-        return yaml.safe_load(reg_path.read_text()) or {}
-    except OSError:
-        return {}
+def _load_registry() -> dict[str, list[str]]:
+    text = (Path(__file__).parent / "known_registry.yaml").read_text()
+    return {name: entry["known_images"] for name, entry in yaml.safe_load(text)["backends"].items()}
 
 
 def load_recipe(path: str | Path) -> Recipe:
@@ -46,7 +38,7 @@ def load_recipe(path: str | Path) -> Recipe:
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise ValueError(f"Recipe file {path} does not contain a mapping at top level")
-    return Recipe.from_dict(data)
+    return Recipe.model_validate(data)
 
 
 def _matches_known_image(image: str, known: str) -> bool:
@@ -75,7 +67,6 @@ def validate_recipe(
     issues: list[RecipeIssue] = []
     registry = _load_registry()
 
-    # Backend supported
     if recipe.backend.lower() not in SUPPORTED_BACKENDS:
         issues.append(
             RecipeIssue(
@@ -87,7 +78,6 @@ def validate_recipe(
             )
         )
 
-    # tensor parallel vs gpu count
     tp = recipe.runtime.tensor_parallel_size
     nodes = recipe.hardware.nodes
     declared_gpu_count = nodes * recipe.hardware.gpus_per_node
@@ -112,7 +102,6 @@ def validate_recipe(
             )
         )
 
-    # gpu_memory_utilization high
     gmu = recipe.runtime.gpu_memory_utilization
     if gmu is not None and gmu > 0.90:
         issues.append(
@@ -125,7 +114,6 @@ def validate_recipe(
             )
         )
 
-    # excessive context length relative to memory
     mml = recipe.runtime.max_model_len
     if mml is not None and mml > 131072:
         issues.append(
@@ -163,7 +151,7 @@ def validate_recipe(
 
     quant = (recipe.runtime.quantization or "").lower()
     if recipe.backend.lower() == "vllm" and "mxfp4" in quant:
-        is_moe = recipe.is_moe if recipe.is_moe is not None else _looks_moe(recipe.model or "")
+        is_moe = recipe.is_moe if recipe.is_moe is not None else _looks_moe(recipe.model)
         if is_moe:
             issues.append(
                 RecipeIssue(
@@ -184,7 +172,6 @@ def validate_recipe(
                 )
             )
 
-    # memory expectations
     expected_min = recipe.expectations.min_mem_available_gb_before_start
     if expected_min is not None and mem_available_gb is not None and mem_available_gb < expected_min:
         issues.append(
@@ -197,7 +184,6 @@ def validate_recipe(
             )
         )
 
-    # container image checks
     image = recipe.runtime.container_image
     if recipe.expectations.requires_docker and not image:
         issues.append(
@@ -210,11 +196,7 @@ def validate_recipe(
             )
         )
     elif image:
-        known = set()
-        backends_reg = registry.get("backends") or {}
-        entry = backends_reg.get(recipe.backend.lower()) or {}
-        for k in entry.get("known_images", []) or []:
-            known.add(k)
+        known = registry.get(recipe.backend.lower())
         if known and not any(_matches_known_image(image, k) for k in known):
             issues.append(
                 RecipeIssue(
@@ -226,7 +208,6 @@ def validate_recipe(
                 )
             )
 
-    # Arm64 architecture hint
     if detected_arch and detected_arch.lower() in ("aarch64", "arm64"):
         if image and any(hint in image.lower() for hint in ("amd64", "x86_64", "x86-64")):
             issues.append(
@@ -245,4 +226,4 @@ def validate_recipe(
     elif any(i.severity == "warning" for i in issues):
         status = "warn"
 
-    return RecipeCheckResult(recipe_name=recipe.name, status=status, issues=issues)
+    return RecipeCheckResult(status=status, issues=issues)

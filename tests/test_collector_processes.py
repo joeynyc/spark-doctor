@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from spark_doctor.collectors import processes
@@ -52,8 +53,6 @@ def test_undecodable_process_text_can_still_be_saved(monkeypatch: pytest.MonkeyP
 
 
 def test_collector_records_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
     info = {
         "pid": 42, "ppid": 7, "name": "vllm", "cmdline": ["vllm", "serve", "x"],
         "memory_info": SimpleNamespace(rss=2048), "memory_percent": 1.0,

@@ -5,8 +5,7 @@ from .engine import Rule
 
 
 def _evaluate(report: ScanReport) -> list[Finding]:
-    d = report.docker or {}
-    # If no docker data collected at all, skip
+    d = report.docker
     if not d or d.get("daemon_check_skipped"):
         return []
 
@@ -65,6 +64,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_runtime_docker_unhealthy = Rule(
     id="runtime.docker_unhealthy",
-    title="Docker or NVIDIA container runtime not ready",
     fn=_evaluate,
 )

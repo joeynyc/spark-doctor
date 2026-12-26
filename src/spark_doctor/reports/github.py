@@ -8,10 +8,10 @@ from .markdown import render_markdown
 def render_github(report: ScanReport) -> str:
     status = overall_status(report)
     header: list[str] = []
-    header.append(f"### Environment\n")
+    header.append("### Environment\n")
     header.append(f"- Overall status: **{status}**")
     header.append(f"- Spark Doctor: `{report.spark_doctor_version}`")
-    osr = report.os.get("os_release") if report.os else None
+    osr = report.os.get("os_release")
     if osr and osr.get("PRETTY_NAME"):
         header.append(f"- OS: `{osr['PRETTY_NAME']}`")
     if report.os.get("arch"):
@@ -21,11 +21,7 @@ def render_github(report: ScanReport) -> str:
     if report.gpu.get("driver_version"):
         header.append(f"- driver: `{report.gpu['driver_version']}`")
 
-    steps = ["\n### Steps to reproduce\n"]
-    if report.reproduction_notes:
-        steps.append(report.reproduction_notes)
-    else:
-        steps.append("_(fill in)_")
+    steps = ["\n### Steps to reproduce\n", "_(fill in)_"]
 
     expected = ["\n### Expected vs actual\n", "_(fill in)_"]
 

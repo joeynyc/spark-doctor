@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from datetime import datetime, timezone
 from enum import Enum
 from math import isfinite
 from pathlib import Path
@@ -29,7 +28,8 @@ from .models import CollectorStatus, MetricSample, ScanReport
 from .privacy import redact_report, redact_text
 from .recipes.validator import load_recipe, validate_recipe
 from .reports import render_console, render_forum, render_github, render_markdown
-from .rules import run_rules
+from .reports.console import SEVERITY_COLOR
+from .rules import ALL_RULES, run_rules
 
 app = typer.Typer(add_completion=False, help="Spark Doctor: local diagnostic CLI for DGX Spark.")
 recipe_app = typer.Typer(add_completion=False, help="Recipe validation commands.")
@@ -152,13 +152,9 @@ def _build_report(
     use_sudo: bool,
     anonymize: bool,
     include_network_identifiers: bool,
-    python_executable: str = "python3",
+    python_executable: str,
 ) -> ScanReport:
-    report = ScanReport(
-        created_at=datetime.now(timezone.utc),
-        spark_doctor_version=__version__,
-        anonymized=anonymize,
-    )
+    report = ScanReport(anonymized=anonymize)
 
     def gpu_snapshot() -> tuple[tuple[dict[str, Any], list[MetricSample]], CollectorStatus]:
         data, samples, status = collect_gpu(sample_seconds=sample_seconds)
@@ -217,7 +213,7 @@ def scan(
     report = _build_report(
         sample_seconds=sample_seconds,
         read_logs=not no_logs,
-        include_logs=include_logs and not no_logs,
+        include_logs=include_logs,
         use_sudo=use_sudo,
         anonymize=not include_sensitive_data,
         include_network_identifiers=include_network_identifiers,
@@ -242,7 +238,7 @@ def scan(
 def doctor(
     from_file: Path = typer.Option(..., "--from", help="Load a scan JSON fixture and re-run rules."),
     include_sensitive_data: bool = typer.Option(False, "--include-sensitive-data", help="Keep raw identifiers and credentials in output."),
-    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers"),
+    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
     """Re-run diagnosis rules against an existing scan JSON."""
     report = _load_report(from_file)
@@ -259,7 +255,7 @@ def report(
     format: ReportFormat = typer.Option(ReportFormat.markdown, "--format", case_sensitive=False, help="Output format."),
     out: Optional[Path] = typer.Option(None, "--out", help="Write to path instead of stdout."),
     include_sensitive_data: bool = typer.Option(False, "--include-sensitive-data", help="Keep raw identifiers and credentials in output."),
-    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers"),
+    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
     """Render a report from a saved scan JSON."""
     rep = _load_report(from_file)
@@ -279,7 +275,7 @@ def report(
 def anonymize(
     scan_file: Path = typer.Argument(..., help="Path to scan JSON to anonymize."),
     out: Path = typer.Option(..., "--out", help="Path to write redacted JSON."),
-    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers"),
+    include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
     """Produce a redacted copy of an existing scan JSON."""
     rep = _load_report(scan_file)
@@ -291,9 +287,7 @@ def anonymize(
 @app.command("self-test")
 def self_test() -> None:
     """Run a minimal self-test that does not require GPU hardware."""
-    from .rules.engine import ALL_RULES
-
-    report = ScanReport(spark_doctor_version=__version__)
+    report = ScanReport()
     report.findings = run_rules(report)
     if report.incomplete:
         render_console(redact_report(report), console=console)
@@ -326,11 +320,9 @@ def recipe_check(
     console.print(redact_text(f"\nRecipe Check: {recipe_file.name}\n"), markup=False)
     console.print(f"Status: [{status_color}]{result.status.upper()}[/]\n")
     for i, issue in enumerate(result.issues, start=1):
-        color = {"info": "cyan", "warning": "yellow", "critical": "red"}[issue.severity]
-        console.print(redact_text(f"{i}. {issue.severity} {issue.title}  ({issue.id})"), style=color, markup=False)
+        console.print(redact_text(f"{i}. {issue.severity} {issue.title}  ({issue.id})"), style=SEVERITY_COLOR[issue.severity], markup=False)
         console.print(redact_text(f"   {issue.detail}"), markup=False)
-        if issue.suggested_fix:
-            console.print(redact_text(f"   Suggested fix: {issue.suggested_fix}"), markup=False)
+        console.print(redact_text(f"   Suggested fix: {issue.suggested_fix}"), markup=False)
         console.print()
     exit_code = {"pass": 0, "warn": 1, "fail": 2}[result.status]
     raise typer.Exit(code=exit_code)

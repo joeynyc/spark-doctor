@@ -15,20 +15,15 @@ def _had_log_evidence(finding: Finding) -> bool:
 
 
 def _evaluate(report: ScanReport) -> list[Finding]:
-    carried = log_evidence.carried_over(report, "thermal.shutdown_risk", _had_log_evidence)
+    carried = [f for f in log_evidence.carried_over(report, "thermal.shutdown_risk") if _had_log_evidence(f)]
     if carried:
         return carried
 
-    max_temp = None
-    for s in report.gpu_samples:
-        if s.gpu_temperature_c is not None:
-            if max_temp is None or s.gpu_temperature_c > max_temp:
-                max_temp = s.gpu_temperature_c
+    max_temp = max(
+        (s.gpu_temperature_c for s in report.gpu_samples if s.gpu_temperature_c is not None), default=None,
+    )
 
     log_hits = [f"Kernel log: {e.line[:200]}" for e in log_evidence.lines_for(report, "thermal")]
-
-    if max_temp is None and not log_hits:
-        return []
 
     warn = max_temp is not None and max_temp >= 85
     critical = (max_temp is not None and max_temp >= 90) or bool(log_hits)
@@ -71,6 +66,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_thermal_shutdown_risk = Rule(
     id="thermal.shutdown_risk",
-    title="Thermal risk or shutdown-like behavior",
     fn=_evaluate,
 )

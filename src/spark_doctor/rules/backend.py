@@ -34,7 +34,7 @@ def _evaluate(report: ScanReport) -> list[Finding]:
     groups: dict[str, dict[int, list[ProcessInfo]]] = {}
     for p in heavy:
         root = 0 if legacy else _instance_root(p, by_pid)
-        groups.setdefault(p.detected_backend or "", {}).setdefault(root, []).append(p)
+        groups.setdefault(p.detected_backend, {}).setdefault(root, []).append(p)
     if sum(len(instances) for instances in groups.values()) < 2:
         return []
 
@@ -42,7 +42,7 @@ def _evaluate(report: ScanReport) -> list[Finding]:
     total_rss_gb = 0.0
     for name, instances in groups.items():
         procs = [p for members in instances.values() for p in members]
-        rss_gb = sum((p.rss_kb or 0) for p in procs) / (1024 * 1024)
+        rss_gb = sum(p.rss_kb for p in procs) / (1024 * 1024)
         total_rss_gb += rss_gb
         instance_text = "" if legacy else f"{len(instances)} instance(s), "
         evidence.append(f"{name}: {instance_text}{len(procs)} process(es), {rss_gb:.1f} GB RSS")
@@ -71,6 +71,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_backend_multiple_heavy_models = Rule(
     id="backend.multiple_heavy_models",
-    title="Multiple heavy model servers running",
     fn=_evaluate,
 )

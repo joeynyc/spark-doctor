@@ -10,8 +10,6 @@ from ..shell import read_text, run
 
 def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
     status = CollectorStatus(name="network", ok=True)
-    out: dict[str, Any] = {"interfaces": []}
-
     interfaces: list[dict[str, Any]] = []
     paths = sorted(glob.glob("/sys/class/net/*"))
     if not paths:
@@ -21,10 +19,10 @@ def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
         if name == "lo":
             continue
         entry: dict[str, Any] = {"name": name}
-        speed = read_text(os.path.join(path, "speed"))
-        if speed and speed.strip() and speed.strip() != "-1":
+        speed = (read_text(os.path.join(path, "speed")) or "").strip()
+        if speed and speed != "-1":
             try:
-                entry["speed_mbps"] = int(speed.strip())
+                entry["speed_mbps"] = int(speed)
             except ValueError:
                 status.errors.append(f"{name}: invalid link speed")
         operstate = read_text(os.path.join(path, "operstate"))
@@ -32,7 +30,6 @@ def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
             entry["operstate"] = operstate.strip()
         else:
             status.errors.append(f"{name}: cannot read operstate")
-        # detect mellanox/connectx by driver path
         driver_link = os.path.join(path, "device", "driver")
         try:
             driver = os.path.basename(os.readlink(driver_link))
@@ -49,13 +46,13 @@ def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
         ):
             status.errors.append(f"{name}: link speed unavailable for active physical interface")
         interfaces.append(entry)
-    out["interfaces"] = interfaces
+    out: dict[str, Any] = {"interfaces": interfaces}
 
     rdma = run(["rdma", "link"], timeout=5)
     if rdma.ok:
         out["rdma_link"] = rdma.stdout
     elif rdma.error != "command_not_found" or any(i.get("connectx_like") for i in interfaces):
-        status.errors.append(f"rdma link: {rdma.error}: {rdma.stderr.strip()[:200]}")
+        status.errors.append(rdma.failure("rdma link"))
     ib = run(["ibstat"], timeout=5)
     if ib.ok:
         out["ibstat"] = ib.stdout
@@ -64,7 +61,7 @@ def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
     elif ib.error != "command_not_found" or (
         not rdma.ok and any(i.get("connectx_like") for i in interfaces)
     ):
-        status.errors.append(f"ibstat: {ib.error}: {ib.stderr.strip()[:200]}")
+        status.errors.append(ib.failure("ibstat"))
 
     status.ok = bool(interfaces) or not status.errors
     return out, status

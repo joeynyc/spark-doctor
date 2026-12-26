@@ -3,33 +3,12 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
-from typing import Any
 
 from ..models import Finding, ScanReport
+from .cuda_env import _is_gb10, _python_info
 from .engine import Rule
 
-# GB10-specific local-inference checks accumulated from real serving sessions.
 
-
-def _is_gb10(report: ScanReport) -> bool:
-    name = str(report.gpu.get("name", "")) if isinstance(report.gpu, dict) else ""
-    if "GB10" in name:
-        return True
-    gpus = report.gpu.get("gpus") if isinstance(report.gpu, dict) else None
-    if isinstance(gpus, list):
-        return any("GB10" in str(g.get("name", "")) for g in gpus if isinstance(g, dict))
-    return False
-
-
-def _python_info(report: ScanReport) -> dict[str, Any]:
-    env = report.cuda_env if isinstance(report.cuda_env, dict) else {}
-    py = env.get("python")
-    return py if isinstance(py, dict) else {}
-
-
-# ---------------------------------------------------------------------------
-# vLLM 0.22.1 `--reasoning-parser nemotron_v3` discards primed reasoning.
-# ---------------------------------------------------------------------------
 def _vllm_version(report: ScanReport) -> str | None:
     py = _python_info(report)
     pkgs = py.get("packages")
@@ -43,8 +22,7 @@ def _vllm_version(report: ScanReport) -> str | None:
 def _probed_bin_dir(report: ScanReport) -> str | None:
     exe = _python_info(report).get("executable")
     if not isinstance(exe, str) or not exe:
-        env = report.cuda_env if isinstance(report.cuda_env, dict) else {}
-        exe = env.get("python_executable")
+        exe = report.cuda_env.get("python_executable")
     # A bare name like "python3" names no directory, so nothing can be linked to it. Saved
     # reports turn /home/<user> into a placeholder, so a path need not stay absolute.
     if not isinstance(exe, str) or "/" not in exe:
@@ -69,7 +47,7 @@ def _eval_nemotron_v3_parser(report: ScanReport) -> list[Finding]:
     # from that interpreter's bin directory is known to run that version.
     linked: list[tuple[int, str]] = []
     for p in report.processes:
-        args = p.args or ""
+        args = p.args
         if not re.search(r"--reasoning-parser[=\s]+nemotron_v3", args):
             continue
         argv0 = _argv0(args)
@@ -115,13 +93,8 @@ def _eval_nemotron_v3_parser(report: ScanReport) -> list[Finding]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# P5: aarch64 + Blackwell prebuilt-wheel gap (flash_attn / bitsandbytes).
-# ---------------------------------------------------------------------------
 def _eval_aarch64_wheel_gap(report: ScanReport) -> list[Finding]:
-    arch = ""
-    if isinstance(report.os, dict):
-        arch = str(report.os.get("arch", "")).lower()
+    arch = str(report.os.get("arch", "")).lower()
     if arch not in ("aarch64", "arm64") or not _is_gb10(report):
         return []
 
@@ -172,12 +145,10 @@ def _eval_aarch64_wheel_gap(report: ScanReport) -> list[Finding]:
 # rule.error.<id> without silently skipping the others.
 rule_gb10_nemotron_v3_parser = Rule(
     id="gb10.nemotron_v3_parser",
-    title="vLLM nemotron_v3 reasoning-parser discards primed reasoning",
     fn=_eval_nemotron_v3_parser,
 )
 
 rule_gb10_aarch64_wheel_gap = Rule(
     id="gb10.aarch64_wheel_gap",
-    title="aarch64 + GB10 prebuilt-wheel gap (flash-attn / bitsandbytes)",
     fn=_eval_aarch64_wheel_gap,
 )

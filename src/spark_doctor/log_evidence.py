@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
-from typing import Literal
+from collections.abc import Iterable
 
-from .models import Finding, LogEvidence, ScanReport
-
-Signal = Literal["oom_kill", "xid", "thermal", "kv_cache_oom"]
-Source = Literal["kernel", "journal"]
+from .models import Finding, LogEvidence, LogSignal as Signal, LogSource as Source, ScanReport
 
 OOM_KILL = re.compile(
     r"(?P<cgroup>Memory cgroup )?[Oo]ut of memory: Killed process (?P<pid>\d+) \((?P<name>[^)]*)\)"
 )
-XID = re.compile(r"NVRM: Xid \((?P<device>[^)]*)\): (?P<code>\d+)(?P<rest>[^\n]*)")
+XID = re.compile(r"NVRM: Xid \([^)]*\): (?P<code>\d+)(?P<rest>[^\n]*)")
 THERMAL_KEYWORDS = ("thermal shutdown", "over temperature", "overheat", "thermal event", "critical temperature")
 # vLLM raises this when nothing is left for the KV cache after weights, activations and
 # CUDA graphs. It is an application message, so it can only come from the general journal.
@@ -29,7 +25,6 @@ _MAX_LINE_CHARS = 1024
 CARRIED_OVER_NOTE = (
     "Carried over from the original scan: its raw logs were not saved, so this was not re-checked."
 )
-_LEGACY_LOG_KEYS = ("dmesg_tail", "journal_tail")
 
 
 def _kernel_signals(line: str) -> list[Signal]:
@@ -66,8 +61,6 @@ def _extract(lines: Iterable[tuple[Source, str]]) -> list[LogEvidence]:
     counts: dict[Signal, int] = {}
     for source, raw in lines:
         line = raw.strip()[:_MAX_LINE_CHARS]
-        if not line:
-            continue
         key_text = _kernel_message(line) if source == "kernel" else line
         for signal in _signals(line, source):
             key = (signal, key_text)
@@ -91,49 +84,28 @@ def journal_evidence(text: str) -> list[LogEvidence]:
 
 
 def _legacy_evidence(logs: dict[str, str]) -> list[LogEvidence]:
-    lines: list[tuple[Source, str]] = []
-    dmesg = logs.get("dmesg_tail")
-    if isinstance(dmesg, str):
-        lines.extend(("kernel", line) for line in dmesg.splitlines())
-    journal = logs.get("journal_tail")
-    if isinstance(journal, str):
-        for line in journal.splitlines():
-            lines.append(("kernel" if _SYSLOG_KERNEL.match(line.strip()) else "journal", line))
+    lines: list[tuple[Source, str]] = [("kernel", line) for line in logs.get("dmesg_tail", "").splitlines()]
+    for line in logs.get("journal_tail", "").splitlines():
+        lines.append(("kernel" if _SYSLOG_KERNEL.match(line.strip()) else "journal", line))
     return _extract(lines)
-
-
-def _is_legacy_without_logs(report: ScanReport) -> bool:
-    return report.log_evidence is None and not any(report.logs.get(k) for k in _LEGACY_LOG_KEYS)
-
-
-def report_evidence(report: ScanReport) -> list[LogEvidence]:
-    if report.log_evidence is not None:
-        return report.log_evidence
-    return _legacy_evidence(report.logs)
 
 
 def lines_for(report: ScanReport, signal: Signal) -> list[LogEvidence]:
     """Evidence for one signal, re-checked against its source so a hand-edited or
     mislabelled entry (e.g. an Xid tagged as journal) cannot produce a finding."""
+    evidence = _legacy_evidence(report.logs) if report.log_evidence is None else report.log_evidence
     return [
-        e for e in report_evidence(report)
+        e for e in evidence
         if e.signal == signal and signal in _signals(e.line, e.source)
     ]
 
 
-def carried_over(
-    report: ScanReport, rule_id: str, keep: Callable[[Finding], bool] | None = None,
-) -> list[Finding]:
+def carried_over(report: ScanReport, rule_id: str) -> list[Finding]:
     """Stored findings for a log rule from a scan saved before evidence was persisted
     and without raw logs: re-running the rule would otherwise silently drop them."""
-    if not _is_legacy_without_logs(report):
+    if report.log_evidence is not None or any(report.logs.values()):
         return []
-    kept: list[Finding] = []
-    for finding in report.findings:
-        if finding.rule_id != rule_id or (keep is not None and not keep(finding)):
-            continue
-        copy = finding.model_copy(deep=True)
-        if CARRIED_OVER_NOTE not in copy.evidence:
-            copy.evidence.append(CARRIED_OVER_NOTE)
-        kept.append(copy)
-    return kept
+    return [
+        f.model_copy(update={"evidence": [*f.evidence, CARRIED_OVER_NOTE]})
+        for f in report.findings if f.rule_id == rule_id
+    ]

@@ -141,12 +141,10 @@ def _evaluate_xid(report: ScanReport) -> list[Finding]:
 
 rule_memory_oom_killer = Rule(
     id="memory.oom_killer",
-    title="Kernel OOM killer fired",
     fn=_evaluate_oom,
 )
 
 rule_gpu_xid_error = Rule(
     id="gpu.xid_error",
-    title="NVIDIA Xid error in kernel log",
     fn=_evaluate_xid,
 )

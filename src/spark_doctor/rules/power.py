@@ -89,14 +89,13 @@ def _evaluate(report: ScanReport) -> list[Finding]:
             f"GPU clock was not reported for {missing} of {len(clocks)} samples, so a low-power "
             "state cannot be confirmed or ruled out.",
         )
-    if sustained and not low_clock:
-        not_low = sum(c is not None and c > LOW_CLOCK_MHZ for c in clocks)
-        if not_low:
-            evidence.insert(
-                1,
-                f"GPU clock was above {LOW_CLOCK_MHZ} MHz in {not_low} of {len(clocks)} samples; "
-                "the stuck low-power state pins every sample at or below that, so it is not confirmed.",
-            )
+    not_low = sum(c is not None and c > LOW_CLOCK_MHZ for c in clocks)
+    if sustained and not_low:
+        evidence.insert(
+            1,
+            f"GPU clock was above {LOW_CLOCK_MHZ} MHz in {not_low} of {len(clocks)} samples; "
+            "the stuck low-power state pins every sample at or below that, so it is not confirmed.",
+        )
 
     if confirmed:
         explanation = (
@@ -148,6 +147,5 @@ def _evaluate(report: ScanReport) -> list[Finding]:
 
 rule_power_low_draw_under_load = Rule(
     id=RULE_ID,
-    title="Possible GPU low-power state",
     fn=_evaluate,
 )

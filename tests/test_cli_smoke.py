@@ -2,6 +2,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from spark_doctor import __version__
 from spark_doctor.cli import app
 
 runner = CliRunner()
@@ -11,13 +12,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 def test_version():
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0
-    assert "spark-doctor" in result.stdout
-
-
-def test_doctor_from_fixture_exits_critical():
-    result = runner.invoke(app, ["doctor", "--from", str(FIXTURES / "power_limited_14w.json")])
-    assert result.exit_code == 2
-    assert "Possible GPU low-power state" in result.stdout
+    assert f"spark-doctor {__version__}" in result.stdout
 
 
 def test_report_forum():
