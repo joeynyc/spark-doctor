@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..models import ScanReport
-from .console import overall_status
+from .console import overall_status, printable
 from .markdown import render_markdown
 
 
@@ -47,4 +47,4 @@ def render_forum(report: ScanReport) -> str:
     # strip the outer H1 from markdown body to avoid duplication
     body = body.replace("# Spark Doctor Report\n", "", 1)
 
-    return "\n".join(intro + tldr) + "\n" + body
+    return printable("\n".join(intro + tldr)) + "\n" + body

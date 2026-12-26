@@ -31,6 +31,13 @@ from spark_doctor.collectors.processes import _detect_backend
         (["python", "/opt/ComfyUI/main.py", "--listen"], "comfyui"),
         (["python3", "-u", "my_server.py", "--model", "meta/llama"], "python-serve"),
         (["python3", "-m", "transformers.commands.serving"], "python-serve"),
+        (["/usr/local/lib/ollama/llama-server", "--model", "/x"], "ollama"),
+        (["/opt/llama.cpp/llama-server", "-m", "x.gguf"], "llama.cpp"),
+        (["/envs/vllm/bin/python3", "/envs/vllm/bin/jupyter-lab"], None),
+        (["python3", "-um", "vllm.entrypoints.openai.api_server"], "vllm"),
+        (["python3", "-uc", "import vllm"], None),
+        (["/venv/bin/python3", "/venv/bin/transformers", "serve"], "python-serve"),
+        (["/venv/bin/python3", "/venv/bin/transformers", "chat"], None),
     ],
 )
 def test_detect_backend(argv: list[str], expected: str | None) -> None:
@@ -62,3 +69,39 @@ def test_collector_records_ppid(monkeypatch: pytest.MonkeyPatch) -> None:
     assert data[0].ppid == 7
     assert data[0].detected_backend == "vllm"
     assert status.ok
+
+
+def _processes(monkeypatch: pytest.MonkeyPatch, infos: list[dict]) -> tuple[list, list[str]]:
+    monkeypatch.setattr(psutil, "process_iter", lambda _, ad_value: iter([
+        SimpleNamespace(info={key: ad_value if value == "denied" else value for key, value in info.items()})
+        for info in infos
+    ]))
+    data, status = processes.collect_processes()
+    return data, status.errors
+
+
+def test_zombie_does_not_make_the_scan_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    info = {"pid": 1, "name": "sh", "cmdline": "denied", "memory_info": None}
+    assert _processes(monkeypatch, [{**info, "status": psutil.STATUS_ZOMBIE}])[1] == []
+    assert _processes(monkeypatch, [{**info, "status": psutil.STATUS_RUNNING}])[1] != []
+
+
+def test_small_server_parent_is_kept_past_the_largest_fifty(monkeypatch: pytest.MonkeyPatch) -> None:
+    def info(pid: int, name: str, rss: int) -> dict:
+        return {"pid": pid, "ppid": 1, "name": name, "cmdline": [name], "memory_info": SimpleNamespace(rss=rss)}
+
+    data, _ = _processes(monkeypatch, [info(i, "other", 10_000 + i) for i in range(2, 62)] + [info(99, "ollama", 1)])
+    assert len(data) == 51
+    assert data[-1].pid == 99
+
+
+@pytest.mark.parametrize(("folder", "script", "expected"), [
+    ("ComfyUI", "main.py", "comfyui"), ("ComfyUI", "./main.py", "comfyui"),
+    ("ComfyUI", "setup.py", None), ("other", "main.py", None),
+])
+def test_comfyui_started_from_its_own_folder(
+    monkeypatch: pytest.MonkeyPatch, folder: str, script: str, expected: str | None
+) -> None:
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(cwd=lambda: f"/home/u/{folder}"))
+    info = {"pid": 5, "name": "python3", "cmdline": ["python3", script, "--listen", "0.0.0.0"], "memory_info": None}
+    assert _processes(monkeypatch, [info])[0][0].detected_backend == expected

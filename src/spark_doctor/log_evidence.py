@@ -6,7 +6,8 @@ from collections.abc import Iterable
 from .models import Finding, LogEvidence, LogSignal as Signal, LogSource as Source, ScanReport
 
 OOM_KILL = re.compile(
-    r"(?P<cgroup>Memory cgroup )?[Oo]ut of memory: Killed process (?P<pid>\d+) \((?P<name>[^)]*)\)"
+    # The name itself can hold parentheses, as in `((sd-pam))`.
+    r"(?P<cgroup>Memory cgroup )?[Oo]ut of memory: Killed process (?P<pid>\d+) \((?P<name>.*?)\)(?=[\s,]|$)"
 )
 XID = re.compile(r"NVRM: Xid \([^)]*\): (?P<code>\d+)(?P<rest>[^\n]*)")
 THERMAL_KEYWORDS = ("thermal shutdown", "over temperature", "overheat", "thermal event", "critical temperature")
@@ -15,11 +16,12 @@ THERMAL_KEYWORDS = ("thermal shutdown", "over temperature", "overheat", "thermal
 KV_CACHE_OOM = re.compile(r"no available memory for (?:the )?cache blocks", re.IGNORECASE)
 _VLLM = re.compile(r"vllm", re.IGNORECASE)
 
-_SYSLOG_KERNEL = re.compile(r"^[A-Z][a-z]{2} [ \d]?\d \d{2}:\d{2}:\d{2} \S+ kernel: ")
+# journalctl prints month names in the user's locale.
+_SYSLOG_KERNEL = re.compile(r"^\S+ [ \d]?\d \d{2}:\d{2}:\d{2} \S+ kernel: ")
 _DMESG_PREFIX = re.compile(r"^\[[^\]]*\]\s*")
 
 # A flapping fault can log thousands of identical-shape lines; the rules only quote a few.
-MAX_LINES_PER_SIGNAL = 100
+MAX_LINES_PER_KIND = 100
 _MAX_LINE_CHARS = 1024
 
 CARRIED_OVER_NOTE = (
@@ -47,6 +49,16 @@ def _signals(line: str, source: Source) -> list[Signal]:
     return _kernel_signals(line) if source == "kernel" else _journal_signals(line)
 
 
+def _kind(line: str, signal: Signal) -> str:
+    """The Xid code, or whether an OOM kill was a container limit. Each kind is capped on its
+    own, so a flood of harmless events cannot crowd out a later fatal one."""
+    if signal == "xid":
+        return XID.search(line)["code"]
+    if signal == "oom_kill":
+        return OOM_KILL.search(line)["cgroup"] or ""
+    return ""
+
+
 def _kernel_message(line: str) -> str:
     """Strip the dmesg or journal prefix so one event read from both sources dedups."""
     syslog = _SYSLOG_KERNEL.match(line)
@@ -58,16 +70,17 @@ def _kernel_message(line: str) -> str:
 def _extract(lines: Iterable[tuple[Source, str]]) -> list[LogEvidence]:
     out: list[LogEvidence] = []
     seen: set[tuple[Signal, str]] = set()
-    counts: dict[Signal, int] = {}
+    counts: dict[tuple[Signal, str], int] = {}
     for source, raw in lines:
         line = raw.strip()[:_MAX_LINE_CHARS]
         key_text = _kernel_message(line) if source == "kernel" else line
         for signal in _signals(line, source):
             key = (signal, key_text)
-            if key in seen or counts.get(signal, 0) >= MAX_LINES_PER_SIGNAL:
+            kind = (signal, _kind(line, signal))
+            if key in seen or counts.get(kind, 0) >= MAX_LINES_PER_KIND:
                 continue
             seen.add(key)
-            counts[signal] = counts.get(signal, 0) + 1
+            counts[kind] = counts.get(kind, 0) + 1
             out.append(LogEvidence(source=source, signal=signal, line=line))
     return out
 

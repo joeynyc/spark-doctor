@@ -4,7 +4,7 @@ from typing import Callable
 import pytest
 from rich.console import Console
 
-from spark_doctor.models import CollectorStatus, Finding, ScanReport
+from spark_doctor.models import CollectorStatus, Finding, MetricSample, ScanReport
 from spark_doctor.reports import render_console, render_forum, render_github, render_markdown
 from spark_doctor.rules import run_rules
 
@@ -126,3 +126,26 @@ def test_fix_commands_round_trip_and_redaction():
     redacted = redact_report(loaded)
     assert "hf_abcdefghijklmnopqrstuvwxyz123456" not in redacted.model_dump_json()
     assert "<redacted:" in redacted.findings[0].fix_commands[0]
+
+
+def test_markdown_evidence_keeps_angle_brackets_and_stays_one_bullet() -> None:
+    finding = Finding(rule_id="x", title="x", severity="info", evidence=["ImportError: \n\n# name=<unknown>"])
+    assert "- ImportError: # name=\\<unknown>\n" in render_markdown(ScanReport(findings=[finding]))
+
+
+def test_terminal_escape_codes_in_a_scan_are_dropped() -> None:
+    finding = Finding(rule_id="x", title="a\x1b[31mb", severity="warning", evidence=["c\x9b2Jd"], recommended_actions=["e\x07f"])
+    report = ScanReport(findings=[finding], os={"os_release": {"PRETTY_NAME": "g\x1b]0;h"}})
+    out = StringIO()
+    render_console(report, Console(file=out))
+    for text in (out.getvalue(), render_markdown(report), render_forum(report), render_github(report)):
+        assert "a[31mb" in text
+        assert not {"\x1b", "\x9b", "\x07"} & set(text)
+
+
+def test_missing_gpu_readings_are_not_printed_as_none() -> None:
+    report = ScanReport(gpu={"peak": {"gpu_utilization_percent": 50}}, gpu_samples=[MetricSample(gpu_utilization_percent=50)])
+    out = StringIO()
+    render_console(report, Console(file=out, width=200))
+    assert "power=n/a W" in out.getvalue()
+    assert "power=n/a W" in render_markdown(report)

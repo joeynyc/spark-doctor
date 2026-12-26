@@ -92,7 +92,7 @@ def test_low_draw_with_healthy_clock_is_info_without_power_cycle_advice() -> Non
 
 
 def test_low_draw_with_low_clock_stays_critical() -> None:
-    report = ScanReport(gpu_samples=[_low_sample(clock=799) for _ in range(3)])
+    report = ScanReport(gpu_samples=[_low_sample(clock=851) for _ in range(3)])
     finding = rule_power_low_draw_under_load.fn(report)[0]
     assert finding.severity == "critical"
     assert finding.confidence == "high"
@@ -118,3 +118,9 @@ def test_sustained_low_draw_without_all_low_clocks_is_unconfirmed_warning(
     assert "sample" in advice
     assert "unplug" not in advice and "shut down" not in advice
     assert not finding.escalation_actions
+
+
+def test_longer_healthy_run_does_not_hide_a_stuck_one() -> None:
+    busy = MetricSample(gpu_utilization_percent=95, gpu_power_draw_watts=60, gpu_clock_mhz=2400)
+    report = ScanReport(gpu_samples=[*[_low_sample(clock=2400)] * 5, busy, *[_low_sample(clock=611)] * 3])
+    assert rule_power_low_draw_under_load.fn(report)[0].severity == "critical"

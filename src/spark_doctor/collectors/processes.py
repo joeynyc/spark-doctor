@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import shlex
 
@@ -26,6 +27,8 @@ _EXECUTABLES = _PYTHON_PACKAGES | {
 _ASGI_RUNNERS = {"uvicorn", "gunicorn", "hypercorn"}
 _PYTHON_RE = re.compile(r"python(\d+(\.\d+)*)?")
 _PY_OPTS_WITH_VALUE = {"-W", "-X", "--check-hash-based-pycs"}
+# -m and -c end the options and may follow other short flags, as in `python3 -um vllm`.
+_PY_RUN_RE = re.compile(r"-[^-WX]*?([mc])(.*)", re.DOTALL)
 _APP_SPEC_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
 _SERVE_WORDS = {"serve", "server", "serving"}
 
@@ -49,11 +52,12 @@ def _python_target(args: list[str]) -> tuple[str, str, list[str]] | None:
     i = 0
     while i < len(args):
         a = args[i]
-        if a.startswith("-m"):
-            if len(a) > 2:
-                return "module", a[2:], args[i + 1:]
+        run = _PY_RUN_RE.fullmatch(a)
+        if run and run[1] == "m":
+            if run[2]:
+                return "module", run[2], args[i + 1:]
             return ("module", args[i + 1], args[i + 2:]) if i + 1 < len(args) else None
-        if a == "-" or a.startswith("-c"):
+        if a == "-" or run:
             return None
         if a in _PY_OPTS_WITH_VALUE:
             i += 2
@@ -87,6 +91,9 @@ def _detect_backend(name: str, argv: list[str]) -> str | None:
         backend = _proc_title_backend(token)
         if backend:
             return backend
+    # Ollama runs each GGUF model in its own copy of llama-server.
+    if exe.endswith("/ollama/llama-server"):
+        return "ollama"
     # Shebang scripts run as [python, /venv/bin/vllm, ...] but keep the script as comm/name.
     for token in (exe, name):
         backend = _EXECUTABLES.get(_norm(token))
@@ -111,6 +118,9 @@ def _detect_backend(name: str, argv: list[str]) -> str | None:
     else:
         names = [_norm(part) for part in value.split("/") if part]
         names.reverse()
+        # /envs/vllm/bin/jupyter-lab is Jupyter, whatever its environment is called.
+        if names[1:2] == ["bin"]:
+            names = names[:1]
     if not names:
         return None
     for n in names if kind == "script" else names[:1]:
@@ -118,10 +128,26 @@ def _detect_backend(name: str, argv: list[str]) -> str | None:
             return _PYTHON_PACKAGES[n]
     if names[0] in _ASGI_RUNNERS:
         return _asgi_app_backend(after)
+    if names[0] in ("transformers", "transformers_cli") and after[:1] == ["serve"]:
+        return "python-serve"
     serve_names = names if kind == "module" else names[:1]
     if _is_model_server(serve_names, after):
         return "python-serve"
     return None
+
+
+def _is_comfyui_main(pid: int, argv: list[str]) -> bool:
+    """`cd ComfyUI; python main.py`, the documented start, names ComfyUI only in the working directory."""
+    if not argv or not _PYTHON_RE.fullmatch(_norm(argv[0])):
+        return False
+    target = _python_target(argv[1:])
+    if target is None or target[0] != "script" or os.path.basename(target[1]) != "main.py":
+        return False
+    try:
+        script = os.path.normpath(os.path.join(psutil.Process(pid).cwd(), target[1]))
+    except (psutil.Error, OSError):
+        return False
+    return os.path.basename(os.path.dirname(script)).lower() == "comfyui"
 
 
 def _printable(text: str) -> str:
@@ -137,10 +163,13 @@ def collect_processes() -> tuple[list[ProcessInfo], CollectorStatus]:
     unavailable = object()
     try:
         for p in psutil.process_iter(
-            ["pid", "ppid", "name", "cmdline", "memory_info", "memory_percent"],
+            ["pid", "ppid", "name", "cmdline", "memory_info", "memory_percent", "status"],
             ad_value=unavailable,
         ):
-            if any(value is unavailable for value in p.info.values()):
+            # A zombie has no command line or memory left to read.
+            if p.info.get("status") != psutil.STATUS_ZOMBIE and any(
+                value is unavailable for value in p.info.values()
+            ):
                 denied += 1
             info = {key: None if value is unavailable else value for key, value in p.info.items()}
             rss = info["memory_info"].rss if info.get("memory_info") else None
@@ -151,17 +180,21 @@ def collect_processes() -> tuple[list[ProcessInfo], CollectorStatus]:
         status.errors.append(f"process enumeration: attributes unavailable for {denied} processes (access denied or exited)")
 
     procs.sort(key=lambda x: x[0], reverse=True)
-    for rss, info in procs[:50]:
+    for index, (rss, info) in enumerate(procs):
         cmdline = [_printable(arg) for arg in info.get("cmdline") or []]
-        args_str = shlex.join(cmdline)
         name = _printable(info.get("name") or (cmdline[0] if cmdline else ""))
         backend = _detect_backend(name, cmdline)
+        if backend is None and _is_comfyui_main(info["pid"], cmdline):
+            backend = "comfyui"
+        # Past the 50 largest, keep only model servers: a small parent still owns its heavy workers.
+        if index >= 50 and backend is None:
+            continue
         out.append(
             ProcessInfo(
                 pid=info["pid"],
                 ppid=info.get("ppid"),
                 command=name,
-                args=args_str,
+                args=shlex.join(cmdline),
                 rss_kb=(rss // 1024) if rss else None,
                 mem_percent=info.get("memory_percent"),
                 detected_backend=backend,

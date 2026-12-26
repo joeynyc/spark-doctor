@@ -389,3 +389,41 @@ def test_explicit_json_output_is_private(collectors: None, tmp_path: Path) -> No
 def test_report_rejects_unknown_format_before_loading(tmp_path: Path) -> None:
     result = runner.invoke(cli.app, ["report", "--from", str(tmp_path / "missing.json"), "--format", "bogus"])
     assert result.exit_code == 2
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@pytest.mark.parametrize("command", ["doctor", "report", "anonymize"])
+def test_unreadable_scan_is_not_reported_as_critical(tmp_path: Path, command: str) -> None:
+    source = tmp_path / "scan.json"
+    source.write_text(ScanReport().model_dump_json())
+    source.chmod(0)
+    args = [command, str(source), "--out", str(tmp_path / "o")] if command == "anonymize" else [command, "--from", str(source)]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 3
+    assert "Cannot read the input file" in result.output
+
+
+def test_one_failed_output_does_not_cost_the_others(
+    collectors: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".spark-doctor").write_text("not a directory")
+    markdown = tmp_path / "scan.md"
+    result = runner.invoke(cli.app, ["scan", "--json", str(tmp_path), "--markdown", str(markdown)])
+    assert result.exit_code == 3
+    assert result.output.count("Cannot write") == 2
+    assert markdown.read_text().startswith("# Spark Doctor Report")
+
+
+def test_scan_without_an_anonymized_field_does_not_claim_redaction(tmp_path: Path) -> None:
+    source = tmp_path / "scan.json"
+    source.write_text("{}")
+    result = runner.invoke(cli.app, ["report", "--from", str(source), "--include-sensitive-data"])
+    assert "Anonymized: False" in result.output
+
+
+def test_long_output_path_is_printed_on_one_line(tmp_path: Path) -> None:
+    source = tmp_path / "scan.json"
+    source.write_text(ScanReport().model_dump_json())
+    out = tmp_path / ("long-" * 30 + "name.md")
+    assert out.name in runner.invoke(cli.app, ["report", "--from", str(source), "--out", str(out)]).output

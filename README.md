@@ -40,7 +40,7 @@ spark-doctor self-test
 spark-doctor version
 ```
 
-Exit codes for `scan` and `doctor`: `0` clean · `1` warning · `2` critical · `3` incomplete diagnosis (collector or rule failure). Incomplete diagnosis takes precedence over finding severity; existing warning/critical findings remain visible. Exporting a report succeeds with `0` even if the saved diagnosis is incomplete; the exported report retains that status. Any command that cannot write an output file (`--json`, `--markdown`, `--out`, or the default `.spark-doctor/reports/` save) prints a one-line error and exits `3`; `scan` still prints its findings first.
+Exit codes for `scan` and `doctor`: `0` clean · `1` warning · `2` critical · `3` incomplete diagnosis (collector or rule failure). Incomplete diagnosis takes precedence over finding severity; existing warning/critical findings remain visible. Exporting a report succeeds with `0` even if the saved diagnosis is incomplete; the exported report retains that status. Any command that cannot write an output file (`--json`, `--markdown`, `--out`, or the default `.spark-doctor/reports/` save) prints a one-line error and exits `3`; `scan` still prints its findings first and writes the other outputs.
 
 Report files are created owner-only (`0600`), and `.spark-doctor/reports/` is created `0700`. Each scan saves to a new timestamped file and never overwrites an earlier one.
 
@@ -60,10 +60,10 @@ An explicitly CPU-tagged PyTorch build with no CUDA support produces a warning f
 | `cuda.torch_cu12_wheel` | A CUDA 12 PyTorch build with no kernels GB10 can run (e.g. the cu126 wheels); cu128+ wheels with `sm_120` kernels are not flagged, and builds that carry PTX (`compute_*`) get the milder `cuda.sm121_not_in_arch_list` warning. |
 | `cuda.libcudart_missing` | Package linked against a CUDA runtime (`libcudart.so.N`) that is not installed. |
 | `cuda.sm121_not_in_arch_list` | PyTorch build ships no kernels that run on GB10 (`sm_120`, `sm_121`, or `sm_121a`); arch-specific `sm_120a` alone does not count. |
-| `cuda.nvcc_toolkit_mismatch` | `nvcc` on PATH is older than the driver's CUDA version. |
-| `backend.kv_cache_oom` | vLLM "No available memory for the cache blocks" in the system journal, on a line that mentions vLLM — CUDA-graph memory squeezed out the KV cache (fix: `--enforce-eager`), a distinct failure from host `memory.uma_pressure`. |
+| `cuda.nvcc_toolkit_mismatch` | `nvcc` on PATH is a CUDA 12 or older toolkit on GB10. |
+| `backend.kv_cache_oom` | vLLM "No available memory for the cache blocks" in the system journal, on a line that mentions vLLM. Weights, activation memory or CUDA graphs used vLLM's whole memory budget, a distinct failure from host `memory.uma_pressure`. |
 | `memory.oom_killer` | Kernel OOM killer fired this boot (critical), or a container hit its own memory limit (warning). |
-| `gpu.xid_error` | `NVRM: Xid` GPU errors this boot; Xids that point to a driver, firmware or hardware fault are critical, as is an Xid 154 asking for a reset or reboot; application-class ones are a warning. |
+| `gpu.xid_error` | `NVRM: Xid` GPU errors this boot; Xids that point to a driver, firmware or hardware fault are critical, as is an Xid 154 asking for a reset or reboot; application-class ones and contained memory errors (92, 94) are a warning. |
 | `network.nic_link_below_1g` | An active interface with a known link speed below 1 Gb/s. |
 | `backend.nemotron_v3_discards_primed_reasoning` | vLLM 0.22.1 in the inspected Python environment and a process launched from that environment's `bin` directory using the `nemotron_v3` reasoning parser; prompt priming still needs manual verification. |
 | `cuda.aarch64_prebuilt_wheel_gap` | Optional flash-attn or bitsandbytes imports fail or report a CPU-only build on aarch64 + GB10. |
@@ -75,7 +75,7 @@ Recipe validator checks tensor-parallel vs GPU count, container image registry (
 
 Recipe fields reject unknown keys and invalid numeric values. Tensor parallelism must fit the declared `nodes × gpus_per_node` capacity; single-node recipes also respect `--gpus`. Remote-node capacity is declared, not discovered. Available-memory and architecture checks require `--mem-available-gb` and `--arch`, respectively.
 
-A critical low-power finding requires at least three consecutive qualifying samples, each with a GPU clock at or below 800 MHz. Missing readings, recovered readings, or timestamp gaps break the sequence. A sustained run with missing or mixed clocks is a warning; it and transient readings prompt confirmation and resampling rather than power-cycle advice.
+A critical low-power finding requires at least three consecutive qualifying samples, each with a GPU clock at or below 875 MHz (owners measured stuck units at 500-851 MHz). Missing readings, recovered readings, or timestamp gaps break the sequence. A sustained run with missing or mixed clocks is a warning; it and transient readings prompt confirmation and resampling rather than power-cycle advice.
 
 Recipes can also declare `runtime.command`, `runtime.quantization`, and an optional top-level `is_moe` override. For vLLM, `--enforce-eager` produces an informational memory/throughput tradeoff note. MXFP4 MoE recipes produce a compatibility warning, not an automatic failure: support depends on the vLLM build and MoE backend. See the [vLLM SM120/SM121 backend documentation](https://docs.vllm.ai/en/latest/features/quantization/b12x/).
 
@@ -87,7 +87,7 @@ Firmware probes (`fwupdmgr`, `mokutil`, `dmidecode`), a missing `dpkg-query`, an
 
 Reports are anonymized by default:
 
-- Locally detected hostname/username and recognized home paths replaced; imported hostnames are inferred from `uname` when available. A username that is part of a longer name (`nvidia-smi`, `nvcr.io/nvidia/…`) is left intact.
+- Locally detected hostname/username and recognized home paths replaced; imported hostnames are inferred from `uname` when available. A username that is part of a longer name (`nvidia-smi`, `nvcr.io/nvidia/…`) is left intact, as is a username or hostname equal to a model server's name (`vllm`, `ollama`).
 - All IPv4 addresses (private, public, CGNAT, link-local), IPv6 (including global, link-local, and scoped addresses), and MAC addresses redacted unless `--include-network-identifiers`. Dotted version strings are not treated as addresses.
 - Email addresses redacted.
 - Hardware serial/UUID fields, English firmware serial-number/UUID lines, and NVIDIA GPU UUIDs redacted. Firmware probes use a per-process C locale for stable labels without changing system settings. Firmware model GUIDs and version numbers are preserved. `--include-network-identifiers` does not expose hardware identifiers; only `--include-sensitive-data` bypasses this protection on scans and exports.

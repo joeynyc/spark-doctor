@@ -155,3 +155,21 @@ def test_parse_ldconfig_libcudart():
         "\tlibcuda.so.1 (libc6,AArch64) => /usr/lib/libcuda.so.1\n"
     )
     assert parse_ldconfig_libcudart(text) == ["libcudart.so.13"]
+
+
+@pytest.mark.parametrize(("error", "named"), [
+    ("ImportError: libcudart.so.13: cannot open shared object file: No such file or directory", "libcudart.so.13"),
+    ("ValueError: libcudart.so.*[0-9] not found in the system path", "libcudart.so"),
+    ("ImportError: libc10_cuda.so: undefined symbol: cudaX, version libcudart.so.12", None),
+])
+def test_libcudart_finding_requires_a_missing_library_and_names_it(error: str, named: str | None) -> None:
+    report = load("cuda_libcudart_failure.json")
+    report.cuda_env["python"]["torch_import_error"] = error
+    finding = _cuda_findings(report).get("cuda.libcudart_missing")
+    assert (finding is not None) is (named is not None)
+    if named:
+        assert f"({named})" in finding.explanation
+
+
+def test_parse_smi_cuda_version_reads_the_newer_driver_header() -> None:
+    assert parse_smi_cuda_version("| NVIDIA-SMI 620.73.04  KMD Version: 620.73.04  CUDA UMD Version: 13.5 |") == "13.5"

@@ -55,8 +55,9 @@ def collect_os() -> tuple[dict[str, Any], CollectorStatus]:
             if len(parts) == 2 and parts[1]:
                 packages[parts[0]] = parts[1]
         out["packages"] = packages
-    # A non-Debian host has no dpkg; that is not a gap in the diagnosis.
-    if not pkg.ok and pkg.error != "command_not_found":
+    # A non-Debian host has no dpkg; that is not a gap in the diagnosis. Neither is exit 1,
+    # which only means that one of the patterns matched no package.
+    if not pkg.ok and pkg.error != "command_not_found" and pkg.returncode != 1:
         status.errors.append(f"dpkg-query: {pkg.error}")
 
     status.ok = bool(out)

@@ -82,7 +82,7 @@ def _input_error(kind: str, error: Exception, code: int) -> NoReturn:
 
 def _load_report(path: Path) -> ScanReport:
     try:
-        return ScanReport.model_validate_json(path.read_text())
+        return ScanReport.model_validate_json(path.read_bytes())
     except (OSError, ValueError) as error:
         _input_error("scan", error, 3)
 
@@ -198,14 +198,15 @@ def version() -> None:
 def scan(
     sample_seconds: int = typer.Option(5, "--sample-seconds", min=1, help="GPU sampling duration."),
     python_executable: str = typer.Option("python3", "--python", help="Python interpreter for the workload's CUDA/package checks (default: python3 on PATH)."),
-    json_out: Optional[Path] = typer.Option(None, "--json", help="Write JSON report to this path."),
-    markdown_out: Optional[Path] = typer.Option(None, "--markdown", help="Write markdown report."),
+    # readable=False on scan paths: Typer would reject an unreadable one with exit 2, which means "critical".
+    json_out: Optional[Path] = typer.Option(None, "--json", readable=False, help="Write JSON report to this path."),
+    markdown_out: Optional[Path] = typer.Option(None, "--markdown", readable=False, help="Write markdown report."),
     no_logs: bool = typer.Option(False, "--no-logs", help="Do not read dmesg/journalctl at all."),
     include_logs: bool = typer.Option(False, "--include-logs", help="Include raw dmesg/journalctl tails in saved reports (matched lines are always kept)."),
     use_sudo: bool = typer.Option(False, "--sudo", help="Allow sudo for firmware collection."),
     include_sensitive_data: bool = typer.Option(False, "--include-sensitive-data", help="Keep raw identifiers and credentials in outputs."),
     include_network_identifiers: bool = typer.Option(
-        False, "--include-network-identifiers", help="Keep private IPv4, IPv6, and MAC addresses in report; hardware identifiers stay redacted."
+        False, "--include-network-identifiers", help="Keep IP and MAC addresses in outputs; hardware identifiers stay redacted."
     ),
     save: bool = typer.Option(True, "--save/--no-save", help="Save scan under .spark-doctor/reports/."),
 ) -> None:
@@ -222,21 +223,31 @@ def scan(
 
     render_console(report, console=console)
 
-    if save:
+    def save_default() -> None:
         saved = _save_default(report)
-        console.print(redact_text(f"\nReport saved: {saved}"), markup=False)
+        console.print(redact_text(f"\nReport saved: {saved}"), markup=False, soft_wrap=True)
 
+    outputs: list[Callable[[], None]] = []
+    if save:
+        outputs.append(save_default)
     if json_out is not None:
-        _write_output(json_out, report.model_dump_json(indent=2))
+        outputs.append(lambda: _write_output(json_out, report.model_dump_json(indent=2)))
     if markdown_out is not None:
-        _write_output(markdown_out, render_markdown(report))
+        outputs.append(lambda: _write_output(markdown_out, render_markdown(report)))
 
-    raise typer.Exit(code=_exit_code_for(report))
+    exit_code = _exit_code_for(report)
+    for write in outputs:
+        # One failed output must not cost the user the others.
+        try:
+            write()
+        except typer.Exit as failure:
+            exit_code = failure.exit_code
+    raise typer.Exit(code=exit_code)
 
 
 @app.command()
 def doctor(
-    from_file: Path = typer.Option(..., "--from", help="Load a scan JSON fixture and re-run rules."),
+    from_file: Path = typer.Option(..., "--from", readable=False, help="Load a scan JSON fixture and re-run rules."),
     include_sensitive_data: bool = typer.Option(False, "--include-sensitive-data", help="Keep raw identifiers and credentials in output."),
     include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
@@ -251,9 +262,9 @@ def doctor(
 
 @app.command()
 def report(
-    from_file: Path = typer.Option(..., "--from", help="Path to scan JSON."),
+    from_file: Path = typer.Option(..., "--from", readable=False, help="Path to scan JSON."),
     format: ReportFormat = typer.Option(ReportFormat.markdown, "--format", case_sensitive=False, help="Output format."),
-    out: Optional[Path] = typer.Option(None, "--out", help="Write to path instead of stdout."),
+    out: Optional[Path] = typer.Option(None, "--out", readable=False, help="Write to path instead of stdout."),
     include_sensitive_data: bool = typer.Option(False, "--include-sensitive-data", help="Keep raw identifiers and credentials in output."),
     include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
@@ -266,22 +277,22 @@ def report(
     text = _RENDERERS[format](rep)
     if out is not None:
         _write_output(out, text)
-        console.print(redact_text(f"Wrote {out}"), markup=False)
+        console.print(redact_text(f"Wrote {out}"), markup=False, soft_wrap=True)
     else:
         typer.echo(text)
 
 
 @app.command()
 def anonymize(
-    scan_file: Path = typer.Argument(..., help="Path to scan JSON to anonymize."),
-    out: Path = typer.Option(..., "--out", help="Path to write redacted JSON."),
+    scan_file: Path = typer.Argument(..., readable=False, help="Path to scan JSON to anonymize."),
+    out: Path = typer.Option(..., "--out", readable=False, help="Path to write redacted JSON."),
     include_network_identifiers: bool = typer.Option(False, "--include-network-identifiers", help="Keep IP and MAC addresses in output; hardware identifiers stay redacted."),
 ) -> None:
     """Produce a redacted copy of an existing scan JSON."""
     rep = _load_report(scan_file)
     redacted = redact_report(rep, include_network_identifiers=include_network_identifiers)
     _write_output(out, redacted.model_dump_json(indent=2))
-    console.print(redact_text(f"Wrote redacted report: {out}"), markup=False)
+    console.print(redact_text(f"Wrote redacted report: {out}"), markup=False, soft_wrap=True)
 
 
 @app.command("self-test")
@@ -299,7 +310,7 @@ def self_test() -> None:
 @recipe_app.command("check")
 def recipe_check(
     recipe_file: Path = typer.Argument(..., help="Path to a YAML recipe file."),
-    gpus: int = typer.Option(1, "--gpus", min=1, help="Detected GPU count to validate against."),
+    gpus: int = typer.Option(1, "--gpus", min=1, help="GPU count to validate against."),
     arch: Optional[str] = typer.Option(None, "--arch", help="Architecture (e.g. aarch64)."),
     mem_available_gb: Optional[float] = typer.Option(None, "--mem-available-gb", min=0),
 ) -> None:

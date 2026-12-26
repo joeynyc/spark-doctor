@@ -47,10 +47,14 @@ def collect_logs() -> tuple[dict[str, Any], CollectorStatus]:
 
     kernel_read = (dmesg.ok and dmesg.stdout.strip()) or (kernel_journal.ok and has_entries)
     if not kernel_read:
-        status.errors.append(
-            "kernel log unreadable; OOM, Xid and thermal log checks did not run ("
-            + "; ".join(kernel_errors) + ")"
+        problem = (
+            "kernel log only partly read; OOM, Xid and thermal log checks may have missed events"
+            if any(text.strip() for text in kernel_texts)
+            else "kernel log unreadable; OOM, Xid and thermal log checks did not run"
         )
+        status.errors.append(f"{problem} ({'; '.join(kernel_errors)})")
+    elif kernel_journal.error == "timeout":
+        status.errors.append("journalctl -k: timeout; kernel events older than the dmesg buffer may be missed")
 
     journal = run(["journalctl", "-b", "--no-pager", "-n", str(JOURNAL_TAIL_LINES)], timeout=10)
     if journal.stdout:

@@ -5,8 +5,8 @@ from .engine import Rule
 
 
 RULE_ID = "power.low_draw_under_load"
-LOW_CLOCK_MHZ = 800
-# A stuck unit pins the clock near 800 MHz; memory-bound decode on a healthy GB10 sits near
+LOW_CLOCK_MHZ = 875
+# Owners measured stuck units at 500-851 MHz; memory-bound decode on a healthy GB10 sits near
 # boost clock while drawing the same ~15-20 W. Only the clock separates the two.
 HEALTHY_CLOCK_MHZ = 1000
 
@@ -22,8 +22,14 @@ def _consecutive(previous: MetricSample, current: MetricSample) -> bool:
     return 0 < gap <= 5
 
 
+def _is_stuck(run: list[MetricSample]) -> bool:
+    return len(run) >= 3 and all(
+        s.gpu_clock_mhz is not None and s.gpu_clock_mhz <= LOW_CLOCK_MHZ for s in run
+    )
+
+
 def _run_evidence(run: list[MetricSample]) -> list[str]:
-    evidence = [f"Longest qualifying run: {len(run)} consecutive samples."]
+    evidence = [f"Qualifying run: {len(run)} consecutive samples."]
     for s in run[:5]:
         clock = f"{s.gpu_clock_mhz:.0f}" if s.gpu_clock_mhz is not None else "n/a"
         evidence.append(
@@ -49,38 +55,38 @@ def _healthy_clock_finding(evidence: list[str]) -> Finding:
             "No action needed if generation speed (tokens/s) matches what you normally see.",
             "If speed is below your known baseline, re-run `spark-doctor scan --sample-seconds 30` under load and check whether the clock drops.",
         ],
-        source_note="Healthy GB10 decode draws ~15-20 W at boost clock; the stuck state shows the same draw at ~800 MHz.",
+        source_note="Healthy GB10 decode draws ~15-20 W at boost clock; the stuck state shows the same draw at 500-851 MHz.",
     )
 
 
 def _evaluate(report: ScanReport) -> list[Finding]:
-    current_run: list[MetricSample] = []
-    longest_run: list[MetricSample] = []
+    runs: list[list[MetricSample]] = []
+    previous: MetricSample | None = None
     for sample in report.gpu_samples:
         if not (
             sample.gpu_utilization_percent is not None and sample.gpu_utilization_percent >= 80
             and sample.gpu_power_draw_watts is not None and sample.gpu_power_draw_watts <= 25
         ):
-            current_run = []
+            previous = None
             continue
-        if current_run and not _consecutive(current_run[-1], sample):
-            current_run = []
-        current_run.append(sample)
-        if len(current_run) > len(longest_run):
-            longest_run = current_run
-    if not longest_run:
+        if previous is None or not _consecutive(previous, sample):
+            runs.append([])
+        runs[-1].append(sample)
+        previous = sample
+    if not runs:
         return []
 
-    clocks = [s.gpu_clock_mhz for s in longest_run]
-    low_clock = all(c is not None and c <= LOW_CLOCK_MHZ for c in clocks)
+    # A longer healthy run must not hide a stuck one.
+    run = max(runs, key=lambda r: (_is_stuck(r), len(r)))
+    clocks = [s.gpu_clock_mhz for s in run]
     healthy_clock = all(c is not None and c > HEALTHY_CLOCK_MHZ for c in clocks)
-    evidence = _run_evidence(longest_run)
+    evidence = _run_evidence(run)
 
     if healthy_clock:
         return [_healthy_clock_finding(evidence)]
 
-    sustained = len(longest_run) >= 3
-    confirmed = sustained and low_clock
+    sustained = len(run) >= 3
+    confirmed = _is_stuck(run)
 
     missing = sum(c is None for c in clocks)
     if missing:
@@ -93,8 +99,8 @@ def _evaluate(report: ScanReport) -> list[Finding]:
     if sustained and not_low:
         evidence.insert(
             1,
-            f"GPU clock was above {LOW_CLOCK_MHZ} MHz in {not_low} of {len(clocks)} samples; "
-            "the stuck low-power state pins every sample at or below that, so it is not confirmed.",
+            f"GPU clock was above {LOW_CLOCK_MHZ} MHz in {not_low} of {len(clocks)} samples. Stuck "
+            "units have been measured at 500-851 MHz, so a stuck low-power state is not confirmed.",
         )
 
     if confirmed:

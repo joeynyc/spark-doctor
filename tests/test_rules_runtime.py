@@ -48,3 +48,24 @@ def test_working_gpu_path_does_not_suggest_registration(gpu_path):
     report = load("docker_no_runtime_no_hook_no_cdi.json")
     report.docker[gpu_path] = True
     assert rule_findings(report, "runtime.docker_unhealthy") == []
+
+
+_READY = {"docker_installed": True, "daemon_reachable": True, "nvidia_ctk_installed": True}
+
+
+def test_unread_runtimes_are_not_reported_as_unregistered():
+    assert not rule_findings(ScanReport(docker={**_READY, "nvidia_runtime_available": None}), "runtime.")
+
+
+def test_stopped_daemon_is_not_reported_as_a_permission_problem():
+    docker = {**_READY, "daemon_reachable": False, "socket_accessible": False}
+    evidence = rule_findings(ScanReport(docker=docker), "runtime.")[0].evidence
+    assert evidence == ["Docker daemon is not reachable (socket or permissions)."]
+
+
+@pytest.mark.parametrize(("path", "warns"), [
+    ("nvidia_hook_installed", False), ("cdi_specs_present", False), ("nvidia_runtime_available", True),
+])
+def test_missing_toolkit_binaries_matter_only_without_a_working_gpu_path(path, warns):
+    docker = {**_READY, "nvidia_ctk_installed": False, "nvidia_runtime_available": False, path: True}
+    assert bool(rule_findings(ScanReport(docker=docker), "runtime.")) is warns

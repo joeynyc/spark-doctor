@@ -19,8 +19,9 @@ _JSON_NVIDIA_GPU_KIND = re.compile(r'"kind"\s*:\s*"nvidia\.com/gpu"')
 
 def _local_endpoint(status: CollectorStatus) -> tuple[str | None, dict[str, str]]:
     env = os.environ.copy()
-    context = env.get("DOCKER_CONTEXT")
-    endpoint = env.get("DOCKER_HOST") if not context else None
+    # The docker CLI checks DOCKER_HOST first, although its reference page says otherwise.
+    endpoint = env.get("DOCKER_HOST")
+    context = env.get("DOCKER_CONTEXT") if not endpoint else None
     for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
         env.pop(key, None)
     if not context and not endpoint:
@@ -133,7 +134,8 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
         "cdi_device_count": 0,
         "daemon_reachable": False,
         "socket_accessible": False,
-        "nvidia_runtime_available": False,
+        # Unknown until `docker info` has listed the runtimes.
+        "nvidia_runtime_available": None,
         "gpu_container_running": False,
         "gpu_docker_ready": False,
         "runtimes": [],
@@ -224,7 +226,8 @@ def collect_docker() -> tuple[dict[str, Any], CollectorStatus]:
                     requests = None
                 if requests:
                     out["gpu_container_running"] = True
-            else:
+            # A container removed since `docker ps` is not a failed check.
+            elif not re.search(r"no such (?:object|container)", inspect.stderr, re.IGNORECASE):
                 status.errors.append(inspect.failure(f"docker inspect {cid}"))
     else:
         status.errors.append(ps.failure("docker ps"))

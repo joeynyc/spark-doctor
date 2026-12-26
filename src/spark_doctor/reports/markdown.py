@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..models import ScanReport
-from .console import overall_status
+from .console import overall_status, printable, reading
 
 
 def _section(title: str, body: str) -> str:
@@ -9,7 +9,8 @@ def _section(title: str, body: str) -> str:
 
 
 def _list(items: list[str]) -> str:
-    return "\n".join(f"- {x}" for x in items)
+    # A blank line inside an item, as in some import errors, would end the list.
+    return "\n".join(f"- {' '.join(x.split())}" for x in items)
 
 
 def render_markdown(report: ScanReport) -> str:
@@ -32,7 +33,8 @@ def render_markdown(report: ScanReport) -> str:
                 lines.append(f.explanation + "\n")
             if f.evidence:
                 lines.append("**Evidence:**\n")
-                lines.append(_list(f.evidence) + "\n")
+                # GitHub drops unescaped <text> as an unknown HTML tag.
+                lines.append(_list([e.replace("<", r"\<") for e in f.evidence]) + "\n")
             if f.recommended_actions:
                 lines.append("**Next steps:**\n")
                 lines.append(_list(f.recommended_actions) + "\n")
@@ -82,10 +84,10 @@ def render_markdown(report: ScanReport) -> str:
         gpu_body.append("\n**GPU samples:**")
         for s in report.gpu_samples:
             gpu_body.append(
-                f"- util={s.gpu_utilization_percent} %, "
-                f"power={s.gpu_power_draw_watts} W, "
-                f"clock={s.gpu_clock_mhz} MHz, "
-                f"temp={s.gpu_temperature_c} C"
+                f"- util={reading(s.gpu_utilization_percent)} %, "
+                f"power={reading(s.gpu_power_draw_watts)} W, "
+                f"clock={reading(s.gpu_clock_mhz)} MHz, "
+                f"temp={reading(s.gpu_temperature_c)} C"
             )
     if gpu_body:
         lines.append(_section("GPU telemetry", "\n".join(gpu_body)))
@@ -158,4 +160,4 @@ def render_markdown(report: ScanReport) -> str:
             body.append(f"- {s.name}: ok={s.ok}; errors={s.errors}")
         lines.append(_section("Collector notes", "\n".join(body)))
 
-    return "\n".join(lines).rstrip() + "\n"
+    return printable("\n".join(lines).rstrip() + "\n")

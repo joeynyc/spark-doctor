@@ -16,7 +16,8 @@ def collect_network() -> tuple[dict[str, Any], CollectorStatus]:
         status.errors.append("/sys/class/net: no network interfaces listed")
     for path in paths:
         name = os.path.basename(path)
-        if name == "lo":
+        # bonding_masters is the bonding driver's control file, not an interface.
+        if name in ("lo", "bonding_masters"):
             continue
         entry: dict[str, Any] = {"name": name}
         speed = (read_text(os.path.join(path, "speed")) or "").strip()

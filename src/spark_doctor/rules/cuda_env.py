@@ -31,6 +31,10 @@ def _version_part(version: str | None, index: int) -> int | None:
 # Cubins run on later minor revisions of the same major, so sm_120 kernels (the official
 # cu128+ wheels) run on GB10's sm_121. Arch-specific sm_120a cubins do not.
 _GB10_COMPATIBLE_ARCH = re.compile(r"sm_120|sm_121a?|compute_121a?")
+# The dynamic loader's message, then PyTorch's own.
+_LIBCUDART_MISSING = re.compile(
+    r"(libcudart\.so[.\d]*): cannot open shared object file|(libcudart\.so)\S* not found in the system path"
+)
 
 
 def _has_gb10_kernels(arch_list: list[Any]) -> bool:
@@ -141,7 +145,8 @@ def _eval_libcudart_import_failure(report: ScanReport) -> list[Finding]:
     if py.get("torch_import_ok") is not False:
         return []
     err = str(py.get("torch_import_error", ""))
-    if "libcudart" not in err:
+    missing = _LIBCUDART_MISSING.search(err)
+    if missing is None:
         return []
 
     evidence = [f"torch import failed: {err[:200]}"]
@@ -160,8 +165,8 @@ def _eval_libcudart_import_failure(report: ScanReport) -> list[Finding]:
             evidence=evidence,
             explanation=(
                 "A package (torch or one of its dependencies) was built against a CUDA runtime "
-                "library this system does not have — the classic symptom of a cu12.x wheel on "
-                "DGX Spark's CUDA 13 stack (`libcudart.so.12: cannot open shared object file`)."
+                f"library that could not be found ({missing[1] or missing[2]}). On DGX Spark's CUDA 13 "
+                "stack, a missing libcudart.so.12 usually means a cu12.x wheel."
             ),
             recommended_actions=[
                 "Reinstall the failing package from a CUDA 13 wheel index (e.g. torch from https://download.pytorch.org/whl/cu130).",
@@ -221,20 +226,21 @@ def _eval_nvcc_driver_mismatch(report: ScanReport) -> list[Finding]:
     return [
         Finding(
             rule_id="cuda.nvcc_toolkit_mismatch",
-            title="CUDA toolkit (nvcc) is older than the driver's CUDA version",
+            title="Older CUDA toolkit (nvcc) on a GB10 system",
             severity="warning",
             confidence="medium",
             evidence=evidence,
             explanation=(
-                "nvcc on PATH is a CUDA 12.x toolkit while this system runs CUDA 13. Source builds "
-                "(vllm, flash-attn, custom kernels) will compile against the wrong toolkit and "
-                "either fail on SM_121a or produce binaries that cannot load."
+                f"nvcc on PATH is a CUDA {env.get('nvcc_release')} toolkit, and GB10 ships with CUDA 13. "
+                "Source builds (vllm, flash-attn, custom kernels) may use the wrong toolkit or "
+                "lack kernels that GB10 can run."
             ),
             recommended_actions=[
-                "Install the CUDA 13 toolkit, or check PATH order if both toolkits are installed (which nvcc).",
+                "For CUDA 13 builds, install the CUDA 13 toolkit, or check PATH order if both toolkits are installed (which nvcc).",
+                "To build PyTorch extensions, use the toolkit version that matches torch.version.cuda.",
                 "For source builds, prefer the NGC CUDA 13 development containers.",
             ],
-            source_note="Source builds on DGX Spark require the CUDA 13 toolkit for SM_121a.",
+            source_note="GB10 (SM_121a) ships with the CUDA 13 toolkit.",
         )
     ]
 
